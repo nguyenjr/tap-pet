@@ -6,11 +6,14 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::db::queries::{
-    checkpoint_wal_truncate, flush_input_bucket, get_activity_stats, get_or_create_pet_state,
-    get_rpg_profile, list_discovered_pets, save_pet_state, sync_discovered_pets, ActivityStats,
-    DiscoveredPet, PetState, RpgProfile,
+    checkpoint_wal_truncate, delete_reminder, flush_input_bucket, get_activity_stats,
+    get_due_reminders, get_or_create_pet_state, get_rpg_profile, insert_notification_log_and_prune,
+    list_discovered_pets, list_notification_log, list_reminders, mark_reminder_fired,
+    save_pet_state, sync_discovered_pets, upsert_reminder, ActivityStats, DiscoveredPet,
+    NotificationLogEntry, PetState, RpgProfile,
 };
 use crate::db::{open_file_connection, open_in_memory_connection};
+use crate::notifications::reminders::{ReminderInput, ReminderRecord};
 
 const DB_CHANNEL_CAPACITY: usize = 128;
 
@@ -46,6 +49,43 @@ pub enum DbCommand {
         range_days: u32,
         now_epoch_secs: i64,
         reply: oneshot::Sender<Result<ActivityStats, String>>,
+    },
+    UpsertReminder {
+        input: ReminderInput,
+        next_fire_at: i64,
+        now_secs: i64,
+        reply: oneshot::Sender<Result<ReminderRecord, String>>,
+    },
+    DeleteReminder {
+        id: i64,
+        reply: oneshot::Sender<Result<bool, String>>,
+    },
+    ListReminders {
+        reply: oneshot::Sender<Result<Vec<ReminderRecord>, String>>,
+    },
+    GetDueReminders {
+        now_secs: i64,
+        reply: oneshot::Sender<Result<Vec<ReminderRecord>, String>>,
+    },
+    MarkReminderFired {
+        id: i64,
+        fired_at: i64,
+        next_fire_at: Option<i64>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    LogNotificationAndPrune {
+        source: String,
+        app_name: Option<String>,
+        title: String,
+        body: Option<String>,
+        shown_at: i64,
+        retention_days: u32,
+        retention_max_rows: u32,
+        reply: oneshot::Sender<Result<i64, String>>,
+    },
+    ListNotificationLog {
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<NotificationLogEntry>, String>>,
     },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
@@ -140,6 +180,66 @@ impl DbActorHandle {
                         } => {
                             let res = get_activity_stats(&conn, range_days, now_epoch_secs)
                                 .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::UpsertReminder {
+                            input,
+                            next_fire_at,
+                            now_secs,
+                            reply,
+                        } => {
+                            let res = upsert_reminder(&conn, &input, next_fire_at, now_secs)
+                                .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::DeleteReminder { id, reply } => {
+                            let res = delete_reminder(&conn, id).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::ListReminders { reply } => {
+                            let res = list_reminders(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::GetDueReminders { now_secs, reply } => {
+                            let res = get_due_reminders(&conn, now_secs).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::MarkReminderFired {
+                            id,
+                            fired_at,
+                            next_fire_at,
+                            reply,
+                        } => {
+                            let res = mark_reminder_fired(&conn, id, fired_at, next_fire_at)
+                                .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::LogNotificationAndPrune {
+                            source,
+                            app_name,
+                            title,
+                            body,
+                            shown_at,
+                            retention_days,
+                            retention_max_rows,
+                            reply,
+                        } => {
+                            let res = insert_notification_log_and_prune(
+                                &mut conn,
+                                &source,
+                                app_name.as_deref(),
+                                &title,
+                                body.as_deref(),
+                                shown_at,
+                                retention_days,
+                                retention_max_rows,
+                            )
+                            .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::ListNotificationLog { limit, reply } => {
+                            let res =
+                                list_notification_log(&conn, limit).map_err(|e| e.to_string());
                             let _ = reply.send(res);
                         }
                         DbCommand::Shutdown { reply } => {
@@ -292,6 +392,118 @@ impl DbActorHandle {
                 now_epoch_secs,
                 reply,
             })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn upsert_reminder(
+        &self,
+        input: ReminderInput,
+        next_fire_at: i64,
+        now_secs: i64,
+    ) -> Result<ReminderRecord, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::UpsertReminder {
+                input,
+                next_fire_at,
+                now_secs,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn delete_reminder(&self, id: i64) -> Result<bool, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::DeleteReminder { id, reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn list_reminders(&self) -> Result<Vec<ReminderRecord>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListReminders { reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn get_due_reminders(&self, now_secs: i64) -> Result<Vec<ReminderRecord>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::GetDueReminders { now_secs, reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn mark_reminder_fired(
+        &self,
+        id: i64,
+        fired_at: i64,
+        next_fire_at: Option<i64>,
+    ) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::MarkReminderFired {
+                id,
+                fired_at,
+                next_fire_at,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn log_notification_and_prune(
+        &self,
+        source: String,
+        app_name: Option<String>,
+        title: String,
+        body: Option<String>,
+        shown_at: i64,
+        retention_days: u32,
+        retention_max_rows: u32,
+    ) -> Result<i64, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::LogNotificationAndPrune {
+                source,
+                app_name,
+                title,
+                body,
+                shown_at,
+                retention_days,
+                retention_max_rows,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn list_notification_log(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<NotificationLogEntry>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListNotificationLog { limit, reply })
             .await
             .map_err(|_| "SQLite actor channel closed".to_string())?;
         rx.await

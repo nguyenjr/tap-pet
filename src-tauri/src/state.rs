@@ -3,13 +3,17 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::menu::MenuItem;
 use tauri::Wry;
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::db::actor::DbActorHandle;
 use crate::ipc::protocol::PetPackEntry;
-use crate::ipc::types::PetAssetMeta;
+use crate::ipc::types::{NotificationCard, PetAssetMeta};
+use crate::notifications::action_center::{
+    resolve_effective_action_center_status, ActionCenterStatus,
+};
+use crate::notifications::NotificationQueue;
 use crate::platform::geometry::{
     logical_hit_rects_to_physical, HitRect, OverlayPlacement, PhysicalHitRect,
 };
@@ -81,6 +85,22 @@ impl TrayMenuItems {
     }
 }
 
+pub struct NotificationRuntime {
+    pub queue: Mutex<NotificationQueue>,
+    pub action_center_capability: ActionCenterStatus,
+    pub wake: Notify,
+}
+
+impl NotificationRuntime {
+    pub fn new(action_center_capability: ActionCenterStatus) -> Self {
+        Self {
+            queue: Mutex::new(NotificationQueue::new()),
+            action_center_capability,
+            wake: Notify::new(),
+        }
+    }
+}
+
 pub struct AppState {
     pub settings_tx: watch::Sender<Arc<AppSettings>>,
     pub settings_path: PathBuf,
@@ -89,6 +109,7 @@ pub struct AppState {
     pub logs_dir: PathBuf,
     pub db: DbActorHandle,
     pub raw_input: RawInputHandle,
+    pub notifications: NotificationRuntime,
     pub shutdown: CancellationToken,
     pub pet_catalog: RwLock<Vec<PetPackEntry>>,
     pub active_pet_meta: RwLock<PetAssetMeta>,
@@ -105,6 +126,7 @@ pub struct AppStateInit {
     pub logs_dir: PathBuf,
     pub db: DbActorHandle,
     pub raw_input: RawInputHandle,
+    pub action_center_capability: ActionCenterStatus,
     pub log_guard: Option<WorkerGuard>,
 }
 
@@ -126,6 +148,7 @@ impl AppState {
             logs_dir: init.logs_dir,
             db: init.db,
             raw_input: init.raw_input,
+            notifications: NotificationRuntime::new(init.action_center_capability),
             shutdown: CancellationToken::new(),
             pet_catalog: RwLock::new(vec![default_pack]),
             active_pet_meta: RwLock::new(PetAssetMeta::default()),
@@ -137,6 +160,29 @@ impl AppState {
 
     pub fn current_settings(&self) -> Arc<AppSettings> {
         self.settings_tx.borrow().clone()
+    }
+
+    pub fn effective_action_center_status(&self) -> ActionCenterStatus {
+        let mirroring = self.current_settings().notifications.action_center_mirroring;
+        resolve_effective_action_center_status(
+            self.notifications.action_center_capability,
+            mirroring,
+        )
+    }
+
+    pub fn enqueue_notification(&self, card: NotificationCard, now_ms: i64) {
+        if let Ok(mut queue) = self.notifications.queue.lock() {
+            queue.enqueue(card, now_ms);
+        }
+        self.notifications.wake.notify_one();
+    }
+
+    pub fn active_notification(&self) -> Option<NotificationCard> {
+        self.notifications
+            .queue
+            .lock()
+            .ok()
+            .and_then(|q| q.active_card().cloned())
     }
 
     pub fn sync_tray_labels(&self) {

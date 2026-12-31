@@ -15,6 +15,7 @@
         background: transparent;
         user-select: none;
         -webkit-user-select: none;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
       }
 
       #overlay-canvas {
@@ -23,10 +24,88 @@
         height: 100%;
         background: transparent;
       }
+
+      #notification-card {
+        position: fixed;
+        display: none;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border-radius: 10px;
+        background: rgba(24, 24, 30, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+        color: #f4f4f6;
+        cursor: pointer;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        transition: opacity 140ms ease, transform 140ms ease;
+      }
+
+      #notification-card.visible {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .notif-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      .notif-title {
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .notif-app {
+        font-size: 10px;
+        font-weight: 500;
+        color: rgba(200, 210, 255, 0.85);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .notif-close {
+        all: unset;
+        font-size: 13px;
+        line-height: 1;
+        color: rgba(244, 244, 246, 0.65);
+        padding: 0 2px;
+        cursor: pointer;
+      }
+
+      .notif-close:hover {
+        color: #ffffff;
+      }
+
+      .notif-body {
+        font-size: 11px;
+        line-height: 1.3;
+        color: rgba(244, 244, 246, 0.82);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
     </style>
   </head>
   <body>
     <canvas id="overlay-canvas"></canvas>
+    <div id="notification-card" role="status" aria-live="polite" title="Click to dismiss">
+      <div class="notif-header">
+        <span id="notif-title" class="notif-title"></span>
+        <button id="notif-close" class="notif-close" type="button" aria-label="Dismiss notification">
+          ×
+        </button>
+      </div>
+      <div id="notif-body" class="notif-body"></div>
+    </div>
     <script type="module" src="/src/overlay/main.ts"></script>
   </body>
 </html>

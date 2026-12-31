@@ -35,7 +35,7 @@ export type GeneralSettings = { launch_on_startup: boolean, hide_during_fullscre
 
 export type PetSettings = { active_pet_slug: string, watch_directories: Array<string>, };
 
-export type NotificationSettings = { hydration_enabled: boolean, hydration_interval_mins: number, break_enabled: boolean, break_interval_mins: number, respect_typing_pause: boolean, action_center_mirroring: boolean, log_mirrored_notifications: boolean, ignored_apps: Array<string>, retention_days: number, retention_max_rows: number, };
+export type NotificationSettings = { hydration_enabled: boolean, hydration_interval_mins: number, break_enabled: boolean, break_interval_mins: number, respect_typing_pause: boolean, action_center_mirroring: boolean, log_mirrored_notifications: boolean, ignored_apps: Array<string>, card_duration_secs: number, retention_days: number, retention_max_rows: number, };
 
 export type InputTrackingSettings = { enabled: boolean, count_keystrokes: boolean, count_mouse_clicks: boolean, ignore_key_repeat: boolean, max_inputs_per_sec: number, };
 
@@ -53,7 +53,7 @@ monitor_id: string | null | null, width: OverlayWidth | null, anchor: TaskbarAnc
 
 export type PetSettingsPatch = { active_pet_slug: string | null, watch_directories: Array<string> | null, };
 
-export type NotificationSettingsPatch = { hydration_enabled: boolean | null, hydration_interval_mins: number | null, break_enabled: boolean | null, break_interval_mins: number | null, respect_typing_pause: boolean | null, action_center_mirroring: boolean | null, log_mirrored_notifications: boolean | null, ignored_apps: Array<string> | null, retention_days: number | null, retention_max_rows: number | null, };
+export type NotificationSettingsPatch = { hydration_enabled: boolean | null, hydration_interval_mins: number | null, break_enabled: boolean | null, break_interval_mins: number | null, respect_typing_pause: boolean | null, action_center_mirroring: boolean | null, log_mirrored_notifications: boolean | null, ignored_apps: Array<string> | null, card_duration_secs: number | null, retention_days: number | null, retention_max_rows: number | null, };
 
 export type InputTrackingSettingsPatch = { enabled: boolean | null, count_keystrokes: boolean | null, count_mouse_clicks: boolean | null, ignore_key_repeat: boolean | null, max_inputs_per_sec: number | null, };
 
@@ -65,7 +65,21 @@ export type HitRect = { id: string, x: number, y: number, width: number, height:
 
 export type OverlayVisibilityEvent = { visible: boolean, reason: string, };
 
-export type NotificationCard = { card_id: string, source: string, title: string, body: string | null, };
+export type NotificationSource = "reminder" | "rpg_milestone" | "action_center" | "system";
+
+export type NotificationCard = { card_id: string, source: NotificationSource, title: string, body: string | null, app_name: string | null, };
+
+export type NotificationExpireEvent = { card_id: string, };
+
+export type ActionCenterStatus = "available" | "no_package_identity" | "permission_denied" | "disabled";
+
+export type ScheduleType = "once" | "interval" | "daily_cron";
+
+export type ReminderInput = { id: number | null, title: string, body: string | null, schedule_type: ScheduleType, schedule_expr: string | null, timezone: string | null, next_fire_at: number | null, interval_secs: number | null, is_enabled: boolean, };
+
+export type ReminderRecord = { id: number, title: string, body: string | null, schedule_type: ScheduleType, schedule_expr: string | null, timezone: string | null, next_fire_at: number, interval_secs: number | null, is_enabled: boolean, last_fired_at: number | null, created_at: number, };
+
+export type NotificationLogEntry = { id: number, source: string, app_name: string | null, title: string, body: string | null, shown_at: number, };
 
 export type InputPulseEvent = { keys: number, clicks: number, };
 
@@ -87,4 +101,4 @@ export type HourlyActivityPoint = { hour: number, keys: number, clicks: number, 
 
 export type ActivityStats = { total_keys: number, total_clicks: number, daily_heatmap: Array<DailyActivityPoint>, peak_hours: Array<HourlyActivityPoint>, companion_keys: number, companion_clicks: number, rpg_keys: number, rpg_clicks: number, };
 
-export type BootstrapPayload = { settings: AppSettings, discovered_pets: Array<DiscoveredPet>, active_pet: PetAssetMeta, active_pet_state: PetState, rpg_profile: RpgProfile, action_center_available: boolean, settings_recovered: boolean, };
+export type BootstrapPayload = { settings: AppSettings, discovered_pets: Array<DiscoveredPet>, active_pet: PetAssetMeta, active_pet_state: PetState, rpg_profile: RpgProfile, active_notification: NotificationCard | null, action_center_status: ActionCenterStatus, action_center_available: boolean, settings_recovered: boolean, };

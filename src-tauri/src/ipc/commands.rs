@@ -7,7 +7,10 @@ use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::db::queries::ActivityStats;
+use crate::ipc::events::emit_notification_expire;
 use crate::ipc::types::BootstrapPayload;
+use crate::notifications::action_center::ActionCenterStatus;
+use crate::notifications::reminders::{compute_next_fire_at, ReminderInput, ReminderRecord};
 use crate::platform::geometry::HitRect;
 use crate::settings::{save_atomic, AppSettings, SettingsPatch};
 use crate::state::AppState;
@@ -35,6 +38,9 @@ pub async fn bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayl
         .get_or_create_pet_state(active_pet.slug.clone(), now_secs)
         .await?;
     let rpg_profile = state.db.get_rpg_profile().await?;
+    let active_notification = state.active_notification();
+    let action_center_status = state.effective_action_center_status();
+    let action_center_available = action_center_status == ActionCenterStatus::Available;
 
     Ok(BootstrapPayload {
         settings,
@@ -42,7 +48,9 @@ pub async fn bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayl
         active_pet,
         active_pet_state,
         rpg_profile,
-        action_center_available: false,
+        active_notification,
+        action_center_status,
+        action_center_available,
         settings_recovered: state.settings_recovered,
     })
 }
@@ -101,6 +109,47 @@ pub fn update_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>) {
     if let Ok(mut overlay) = state.overlay.write() {
         overlay.set_logical_hit_rects(rects);
     }
+}
+
+#[tauri::command]
+pub fn dismiss_notification(card_id: String, app: AppHandle, state: State<'_, AppState>) {
+    let dismissed = state
+        .notifications
+        .queue
+        .lock()
+        .map(|mut q| q.dismiss(&card_id))
+        .unwrap_or(false);
+
+    if dismissed {
+        emit_notification_expire(&app, card_id);
+        state.notifications.wake.notify_one();
+    }
+}
+
+#[tauri::command]
+pub async fn upsert_reminder(
+    reminder: ReminderInput,
+    state: State<'_, AppState>,
+) -> Result<ReminderRecord, String> {
+    let now_secs = now_unix_secs();
+    let next_fire_at = compute_next_fire_at(&reminder, now_secs)?;
+    let record = state
+        .db
+        .upsert_reminder(reminder, next_fire_at, now_secs)
+        .await?;
+    state.notifications.wake.notify_one();
+    Ok(record)
+}
+
+#[tauri::command]
+pub async fn delete_reminder(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.delete_reminder(id).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_reminders(state: State<'_, AppState>) -> Result<Vec<ReminderRecord>, String> {
+    state.db.list_reminders().await
 }
 
 #[tauri::command]

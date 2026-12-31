@@ -100,6 +100,7 @@ pub struct NotificationSettings {
     pub action_center_mirroring: bool,
     pub log_mirrored_notifications: bool,
     pub ignored_apps: Vec<String>,
+    pub card_duration_secs: u32,
     pub retention_days: u32,
     pub retention_max_rows: u32,
 }
@@ -115,6 +116,7 @@ impl Default for NotificationSettings {
             action_center_mirroring: false,
             log_mirrored_notifications: false,
             ignored_apps: Vec::new(),
+            card_duration_secs: 8,
             retention_days: 7,
             retention_max_rows: 500,
         }
@@ -226,6 +228,7 @@ pub struct NotificationSettingsPatch {
     pub action_center_mirroring: Option<bool>,
     pub log_mirrored_notifications: Option<bool>,
     pub ignored_apps: Option<Vec<String>>,
+    pub card_duration_secs: Option<u32>,
     pub retention_days: Option<u32>,
     pub retention_max_rows: Option<u32>,
 }
@@ -328,6 +331,9 @@ impl AppSettings {
             if let Some(v) = n.ignored_apps {
                 self.notifications.ignored_apps = v;
             }
+            if let Some(v) = n.card_duration_secs {
+                self.notifications.card_duration_secs = v;
+            }
             if let Some(v) = n.retention_days {
                 self.notifications.retention_days = v;
             }
@@ -383,6 +389,8 @@ impl AppSettings {
         self.notifications.hydration_interval_mins =
             self.notifications.hydration_interval_mins.max(1);
         self.notifications.break_interval_mins = self.notifications.break_interval_mins.max(1);
+        self.notifications.card_duration_secs =
+            self.notifications.card_duration_secs.clamp(2, 60);
         self.notifications.retention_days = self.notifications.retention_days.max(1);
         self.notifications.retention_max_rows = self.notifications.retention_max_rows.max(10);
         self.input_tracking.max_inputs_per_sec =
