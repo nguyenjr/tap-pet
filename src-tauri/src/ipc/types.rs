@@ -1,0 +1,109 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::settings::AppSettings;
+
+pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay:visibility";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct OverlayVisibilityEvent {
+    pub visible: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct PetAssetMeta {
+    pub slug: String,
+    pub display_name: String,
+    pub sprite_url: String,
+    pub atlas_version: u8,
+    pub cell_width: u32,
+    pub cell_height: u32,
+    pub columns: u32,
+    pub rows: u32,
+}
+
+impl Default for PetAssetMeta {
+    fn default() -> Self {
+        Self {
+            slug: "default".to_string(),
+            display_name: "Tap Pet".to_string(),
+            sprite_url: "pet-asset://localhost/default/spritesheet.png".to_string(),
+            atlas_version: 1,
+            cell_width: 192,
+            cell_height: 208,
+            columns: 8,
+            rows: 9,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+pub struct OverlayBootstrapPayload {
+    pub settings: AppSettings,
+    pub active_pet: PetAssetMeta,
+}
+
+/// Renders the canonical TypeScript bindings file from `ts-rs` type declarations.
+pub fn render_typescript_bindings() -> String {
+    use crate::platform::geometry::HitRect;
+    use crate::settings::{
+        GeneralSettings, OverlayWidth, PetSettings, TaskbarAnchor, TaskbarSettings,
+    };
+
+    let header = "// This file is generated from Rust IPC types via `ts-rs`.\n\
+// Do not edit manually; run `UPDATE_TS_BINDINGS=1 cargo test export_typescript_bindings` in `src-tauri/`.\n\n";
+
+    let decls = [
+        TaskbarAnchor::decl(),
+        OverlayWidth::decl(),
+        TaskbarSettings::decl(),
+        GeneralSettings::decl(),
+        PetSettings::decl(),
+        AppSettings::decl(),
+        HitRect::decl(),
+        OverlayVisibilityEvent::decl(),
+        PetAssetMeta::decl(),
+        OverlayBootstrapPayload::decl(),
+    ];
+
+    let mut out = String::from(header);
+    for decl in decls {
+        out.push_str("export ");
+        out.push_str(&decl);
+        out.push_str("\n\n");
+    }
+    out.trim_end().to_string() + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn export_typescript_bindings() {
+        let generated = render_typescript_bindings();
+        let target_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("types")
+            .join("ipc.generated.ts");
+
+        if std::env::var("UPDATE_TS_BINDINGS").as_deref() == Ok("1") {
+            if let Some(parent) = target_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&target_path, &generated).unwrap();
+        }
+
+        let existing = fs::read_to_string(&target_path)
+            .expect("src/types/ipc.generated.ts missing; run with UPDATE_TS_BINDINGS=1");
+        assert_eq!(
+            existing.replace("\r\n", "\n"),
+            generated.replace("\r\n", "\n"),
+            "src/types/ipc.generated.ts drifted from Rust IPC types; regenerate with UPDATE_TS_BINDINGS=1 cargo test export_typescript_bindings"
+        );
+    }
+}
