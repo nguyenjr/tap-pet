@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::assets::parser::scan_pet_pack_roots;
 use crate::db::queries::DiscoveredPet;
-use crate::ipc::events::emit_pets_catalog_updated;
+use crate::ipc::events::{emit_active_pet_changed, emit_pets_catalog_updated};
 use crate::ipc::protocol::PetPackEntry;
 use crate::ipc::types::{NotificationCard, PetAssetMeta};
 use crate::notifications::NotificationSource;
@@ -98,10 +98,13 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         .sync_discovered_pets(discovered_inputs, now_secs)
         .await?;
 
-    // Update in-memory pet-asset:// catalog
+    // Update in-memory pet-asset:// catalog and sim discovered_pets_cache
     let entries: Vec<PetPackEntry> = scan.packs.iter().map(|p| p.to_pack_entry()).collect();
     if let Ok(mut guard) = state.pet_catalog.write() {
         *guard = entries;
+    }
+    if let Ok(mut cache) = state.sim.discovered_pets_cache.write() {
+        *cache = synced.clone();
     }
 
     // Check active Pet fallback
@@ -145,7 +148,11 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         .unwrap_or_else(PetAssetMeta::default);
 
     if let Ok(mut guard) = state.active_pet_meta.write() {
-        *guard = active_meta;
+        let changed = *guard != active_meta;
+        *guard = active_meta.clone();
+        if changed {
+            emit_active_pet_changed(app, active_meta);
+        }
     }
 
     emit_pets_catalog_updated(app, synced.clone());

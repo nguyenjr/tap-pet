@@ -1,6 +1,19 @@
-import type { HitRect, PetAssetMeta } from "../types/ipc.generated";
+import type {
+  CompanionAction,
+  HitRect,
+  PetAssetMeta,
+  RpgSnapshot,
+  RpgTickDiff,
+} from "../types/ipc.generated";
 import { computePetHitRect, hitRectsEqual } from "./hitRects";
 import { mergeOverlayHitRects } from "./notifications";
+import {
+  computeLootChestHitRect,
+  type InterpolatedEnemy,
+  type InterpolatedRpgFrame,
+  RpgInterpolator,
+  rpgAnimStateToSpriteState,
+} from "./rpgInterpolator";
 import {
   advanceAnimationFrame,
   getSpriteSourceRect,
@@ -10,6 +23,7 @@ import {
 
 const DEFAULT_ANIMATION_FPS = 8;
 const REACTION_DURATION_MS = 1200;
+const COMPANION_PATROL_SPEED_PER_SEC = 0.1;
 
 export interface OverlayRendererCallbacks {
   onHitRectsChanged: (rects: HitRect[]) => void;
@@ -18,17 +32,25 @@ export interface OverlayRendererCallbacks {
     canvasWidth: number,
     canvasHeight: number,
   ) => void;
+  onLootChestClicked?: (dropId: number) => void;
 }
 
 export class OverlayRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly callbacks: OverlayRendererCallbacks;
+  private readonly rpgInterpolator = new RpgInterpolator();
+  private readonly enemySprites = new Map<string, HTMLImageElement>();
 
   private spriteImage: HTMLImageElement | null = null;
   private atlas: SpriteAtlasConfig;
   private spriteScale: number;
   private petXNormalized = 0.5;
+  private companionTargetX = 0.5;
+
+  private rpgActive = false;
+  private showHealthBars = true;
+  private showDamageNumbers = true;
 
   private animationState: SpriteAnimationState = "idle";
   private reactionEndTimeMs = 0;
@@ -36,9 +58,12 @@ export class OverlayRenderer {
 
   private rafId: number | null = null;
   private startTimeMs = 0;
+  private lastTickMs = 0;
   private visible = true;
   private lastHitRects: HitRect[] = [];
   private notificationHitRect: HitRect | null = null;
+  private lootHitRect: HitRect | null = null;
+  private activeLootDropId: number | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -70,6 +95,80 @@ export class OverlayRenderer {
   public setSpriteImage(image: HTMLImageElement): void {
     this.spriteImage = image;
     this.renderFrame(performance.now());
+  }
+
+  public updatePetMeta(pet: PetAssetMeta, image: HTMLImageElement): void {
+    this.atlas = {
+      atlasVersion: pet.atlas_version === 2 ? 2 : 1,
+      cellWidth: pet.cell_width,
+      cellHeight: pet.cell_height,
+      columns: pet.columns,
+      rows: pet.rows,
+    };
+    this.spriteImage = image;
+    this.syncHitRects();
+    if (this.visible) {
+      this.renderFrame(performance.now());
+    }
+  }
+
+  public updateVisualSettings(opts: {
+    spriteScale: number;
+    rpgActive: boolean;
+    showHealthBars: boolean;
+    showDamageNumbers: boolean;
+  }): void {
+    this.spriteScale = opts.spriteScale;
+    this.showHealthBars = opts.showHealthBars;
+    this.showDamageNumbers = opts.showDamageNumbers;
+    if (this.rpgActive !== opts.rpgActive) {
+      this.rpgActive = opts.rpgActive;
+      if (!this.rpgActive) {
+        this.rpgInterpolator.clear();
+        this.lootHitRect = null;
+        this.activeLootDropId = null;
+        this.animationState = "idle";
+      }
+    }
+    this.syncHitRects();
+  }
+
+  public applyRpgSnapshot(snapshot: RpgSnapshot): void {
+    this.rpgActive = true;
+    this.rpgInterpolator.applySnapshot(snapshot, performance.now());
+    for (const enemy of snapshot.enemies) {
+      this.preloadEnemySprite(enemy.sprite_url);
+    }
+  }
+
+  public applyRpgTick(tick: RpgTickDiff): boolean {
+    return this.rpgInterpolator.applyTick(tick, performance.now());
+  }
+
+  public applyCompanionAction(action: CompanionAction): void {
+    if (this.rpgActive) {
+      return;
+    }
+    const nowMs = performance.now();
+    switch (action.kind) {
+      case "patrol_to":
+        this.companionTargetX = Math.min(0.92, Math.max(0.08, action.x));
+        break;
+      case "idle":
+        this.companionTargetX = this.petXNormalized;
+        this.animationState = "idle";
+        this.reactionEndTimeMs = 0;
+        break;
+      case "wave":
+      case "react_to_notification":
+        this.animationState = "waving";
+        this.reactionEndTimeMs = nowMs + REACTION_DURATION_MS;
+        break;
+      case "jump":
+        this.animationState = "jumping";
+        this.reactionEndTimeMs = nowMs + REACTION_DURATION_MS;
+        break;
+    }
   }
 
   public setNotificationHitRect(rect: HitRect | null): void {
@@ -113,7 +212,9 @@ export class OverlayRenderer {
     if (this.rafId !== null || !this.visible) {
       return;
     }
-    this.startTimeMs = performance.now();
+    const now = performance.now();
+    this.startTimeMs = now;
+    this.lastTickMs = now;
     this.syncHitRects();
     this.rafId = requestAnimationFrame(this.tick);
   }
@@ -131,6 +232,16 @@ export class OverlayRenderer {
     this.canvas.removeEventListener("click", this.handleClick);
   }
 
+  private preloadEnemySprite(url: string): void {
+    if (!url || this.enemySprites.has(url)) {
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.src = url;
+    this.enemySprites.set(url, img);
+  }
+
   private readonly handleResize = (): void => {
     this.resizeCanvas();
     this.syncHitRects();
@@ -140,9 +251,26 @@ export class OverlayRenderer {
   };
 
   private readonly handleClick = (event: MouseEvent): void => {
+    // 1. Check clickable Loot Chest first
+    if (this.lootHitRect && this.activeLootDropId !== null) {
+      const r = this.lootHitRect;
+      if (
+        event.clientX >= r.x &&
+        event.clientX <= r.x + r.width &&
+        event.clientY >= r.y &&
+        event.clientY <= r.y + r.height
+      ) {
+        this.callbacks.onLootChestClicked?.(this.activeLootDropId);
+        return;
+      }
+    }
+
+    // 2. Check active Pet click
     const petRect = this.currentPetHitRect();
-    const withinX = event.clientX >= petRect.x && event.clientX <= petRect.x + petRect.width;
-    const withinY = event.clientY >= petRect.y && event.clientY <= petRect.y + petRect.height;
+    const withinX =
+      event.clientX >= petRect.x && event.clientX <= petRect.x + petRect.width;
+    const withinY =
+      event.clientY >= petRect.y && event.clientY <= petRect.y + petRect.height;
     if (!withinX || !withinY) {
       return;
     }
@@ -159,13 +287,32 @@ export class OverlayRenderer {
       return;
     }
 
-    if (
-      this.animationState !== "idle" &&
-      this.reactionEndTimeMs > 0 &&
-      nowMs >= this.reactionEndTimeMs
-    ) {
-      this.animationState = "idle";
-      this.reactionEndTimeMs = 0;
+    const dtSec = Math.min(0.1, Math.max(0, (nowMs - this.lastTickMs) / 1000));
+    this.lastTickMs = nowMs;
+
+    if (!this.rpgActive) {
+      const delta = this.companionTargetX - this.petXNormalized;
+      if (Math.abs(delta) > 0.004) {
+        const step = COMPANION_PATROL_SPEED_PER_SEC * dtSec;
+        if (Math.abs(delta) <= step) {
+          this.petXNormalized = this.companionTargetX;
+          if (this.reactionEndTimeMs === 0) {
+            this.animationState = "idle";
+          }
+        } else {
+          this.petXNormalized += Math.sign(delta) * step;
+          if (this.reactionEndTimeMs === 0) {
+            this.animationState = delta > 0 ? "running-right" : "running-left";
+          }
+        }
+      } else if (
+        this.animationState !== "idle" &&
+        this.reactionEndTimeMs > 0 &&
+        nowMs >= this.reactionEndTimeMs
+      ) {
+        this.animationState = "idle";
+        this.reactionEndTimeMs = 0;
+      }
     }
 
     this.renderFrame(nowMs);
@@ -203,6 +350,10 @@ export class OverlayRenderer {
     this.callbacks.onPetLayoutChanged?.(petRect, logicalWidth, logicalHeight);
 
     const nextRects = mergeOverlayHitRects(petRect, this.notificationHitRect);
+    if (this.lootHitRect) {
+      nextRects.push(this.lootHitRect);
+    }
+
     if (!hitRectsEqual(this.lastHitRects, nextRects)) {
       this.lastHitRects = nextRects;
       this.callbacks.onHitRectsChanged(nextRects);
@@ -214,12 +365,21 @@ export class OverlayRenderer {
     const logicalHeight = this.canvas.clientHeight || window.innerHeight;
     this.ctx.clearRect(0, 0, logicalWidth, logicalHeight);
 
+    const rpgFrame = this.rpgActive ? this.rpgInterpolator.sample(nowMs) : null;
+
+    if (rpgFrame) {
+      this.petXNormalized = rpgFrame.petX;
+      this.lootHitRect = rpgFrame.pendingLoot
+        ? computeLootChestHitRect(rpgFrame.pendingLoot, logicalWidth, logicalHeight)
+        : null;
+      this.activeLootDropId = rpgFrame.pendingLoot?.drop_id ?? null;
+    } else {
+      this.lootHitRect = null;
+      this.activeLootDropId = null;
+    }
+
     const petRect = this.currentPetHitRect();
     this.syncHitRects();
-
-    if (!this.spriteImage || !this.spriteImage.complete) {
-      return;
-    }
 
     const elapsedMs = Math.max(0, nowMs - this.startTimeMs);
     const frameIndex = advanceAnimationFrame(
@@ -227,18 +387,248 @@ export class OverlayRenderer {
       DEFAULT_ANIMATION_FPS,
       this.atlas.columns,
     );
-    const src = getSpriteSourceRect(this.atlas, this.animationState, frameIndex);
 
-    this.ctx.drawImage(
-      this.spriteImage,
-      src.sx,
-      src.sy,
-      src.sw,
-      src.sh,
-      petRect.x,
-      petRect.y,
-      petRect.width,
-      petRect.height,
-    );
+    if (rpgFrame) {
+      this.renderRpgScene(rpgFrame, petRect, frameIndex, nowMs, logicalWidth, logicalHeight);
+    } else {
+      this.drawSprite(this.spriteImage, this.atlas, this.animationState, frameIndex, petRect, false);
+    }
+  }
+
+  private renderRpgScene(
+    frame: InterpolatedRpgFrame,
+    petRect: HitRect,
+    frameIndex: number,
+    nowMs: number,
+    logicalWidth: number,
+    logicalHeight: number,
+  ): void {
+    // 1. Draw compact Wave pill
+    this.ctx.save();
+    this.ctx.font = "700 10px 'Segoe UI', sans-serif";
+    const waveLabel = frame.isBossWave ? `BOSS W${frame.wave}` : `W${frame.wave}`;
+    const textW = this.ctx.measureText(waveLabel).width;
+    const pillW = textW + 12;
+    this.ctx.fillStyle = frame.isBossWave ? "rgba(185, 28, 28, 0.85)" : "rgba(15, 23, 42, 0.78)";
+    this.roundRect(6, 4, pillW, 18, 6);
+    this.ctx.fill();
+    this.ctx.fillStyle = "#f8fafc";
+    this.ctx.fillText(waveLabel, 12, 16);
+    this.ctx.restore();
+
+    // 2. Draw Enemies
+    for (const enemy of frame.enemies) {
+      if (!enemy.alive && enemy.animState !== "defeated") {
+        continue;
+      }
+      this.drawEnemy(enemy, frameIndex, logicalWidth, logicalHeight);
+    }
+
+    // 3. Draw Active Pet
+    const petAnim = rpgAnimStateToSpriteState(frame.petAnimState);
+    this.drawSprite(this.spriteImage, this.atlas, petAnim, frameIndex, petRect, false);
+
+    if (this.showHealthBars) {
+      this.drawHealthBar(
+        petRect.x + 4,
+        Math.max(2, petRect.y - 7),
+        Math.max(28, petRect.width - 8),
+        5,
+        frame.petHpCurrent,
+        frame.petHpMax,
+        "#22c55e",
+      );
+    }
+
+    // 4. Draw clickable Loot Chest if pending
+    if (this.lootHitRect && frame.pendingLoot) {
+      this.drawLootChest(this.lootHitRect, nowMs);
+    }
+
+    // 5. Draw floating damage & level-up numbers
+    if (this.showDamageNumbers) {
+      for (const ft of frame.floatingTexts) {
+        const x = Math.min(logicalWidth - 20, Math.max(12, ft.xNormalized * logicalWidth));
+        const y = Math.max(16, petRect.y - 10 - ft.progress * 26);
+        const alpha = Math.max(0, 1 - ft.progress);
+        this.ctx.save();
+        this.ctx.globalAlpha = alpha;
+        this.ctx.font = ft.isCrit || ft.isSkill ? "800 13px 'Segoe UI', sans-serif" : "700 11px 'Segoe UI', sans-serif";
+        this.ctx.textAlign = "center";
+        this.ctx.fillStyle = ft.targetIsPet
+          ? "#f87171"
+          : ft.isCrit
+            ? "#fbbf24"
+            : ft.isSkill
+              ? "#38bdf8"
+              : "#ffffff";
+        this.ctx.strokeStyle = "rgba(15, 23, 42, 0.9)";
+        this.ctx.lineWidth = 2.5;
+        this.ctx.strokeText(ft.text, x, y);
+        this.ctx.fillText(ft.text, x, y);
+        this.ctx.restore();
+      }
+    }
+  }
+
+  private drawEnemy(
+    enemy: InterpolatedEnemy,
+    frameIndex: number,
+    logicalWidth: number,
+    logicalHeight: number,
+  ): void {
+    const bossScaleBoost = enemy.isBoss ? 1.18 : 1.0;
+    const rect = computePetHitRect({
+      canvasWidth: logicalWidth,
+      canvasHeight: logicalHeight,
+      cellWidth: this.atlas.cellWidth,
+      cellHeight: this.atlas.cellHeight,
+      spriteScale: this.spriteScale * bossScaleBoost,
+      xNormalized: enemy.x,
+    });
+
+    const cachedImg = this.enemySprites.get(enemy.spriteUrl);
+    const img =
+      enemy.isShadowClone || !cachedImg || !cachedImg.complete
+        ? this.spriteImage
+        : cachedImg;
+
+    const enemyAtlas: SpriteAtlasConfig = {
+      atlasVersion: enemy.atlasVersion,
+      cellWidth: this.atlas.cellWidth,
+      cellHeight: this.atlas.cellHeight,
+      columns: this.atlas.columns,
+      rows: enemy.atlasVersion === 2 ? 11 : 9,
+    };
+
+    const animState = rpgAnimStateToSpriteState(enemy.animState);
+    this.drawSprite(img, enemyAtlas, animState, frameIndex, rect, enemy.isShadowClone, !enemy.alive);
+
+    if (this.showHealthBars && enemy.alive) {
+      this.drawHealthBar(
+        rect.x + 4,
+        Math.max(2, rect.y - 7),
+        Math.max(28, rect.width - 8),
+        5,
+        enemy.hpCurrent,
+        enemy.hpMax,
+        enemy.isBoss ? "#f59e0b" : "#ef4444",
+      );
+    }
+  }
+
+  private drawSprite(
+    image: HTMLImageElement | null,
+    atlas: SpriteAtlasConfig,
+    state: SpriteAnimationState,
+    frameIndex: number,
+    rect: HitRect,
+    isShadowClone: boolean,
+    faded = false,
+  ): void {
+    if (!image || !image.complete) {
+      return;
+    }
+    const src = getSpriteSourceRect(atlas, state, frameIndex);
+
+    this.ctx.save();
+    if (faded) {
+      this.ctx.globalAlpha = 0.45;
+    }
+    if (isShadowClone) {
+      this.ctx.filter =
+        "hue-rotate(245deg) saturate(1.8) brightness(0.65) drop-shadow(0 0 4px rgba(139,92,246,0.85))";
+      this.ctx.translate(rect.x + rect.width, rect.y);
+      this.ctx.scale(-1, 1);
+      this.ctx.drawImage(
+        image,
+        src.sx,
+        src.sy,
+        src.sw,
+        src.sh,
+        0,
+        0,
+        rect.width,
+        rect.height,
+      );
+    } else {
+      this.ctx.drawImage(
+        image,
+        src.sx,
+        src.sy,
+        src.sw,
+        src.sh,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+      );
+    }
+    this.ctx.restore();
+  }
+
+  private drawHealthBar(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    current: number,
+    max: number,
+    fillColor: string,
+  ): void {
+    const ratio = max > 0 ? Math.min(1, Math.max(0, current / max)) : 0;
+    this.ctx.save();
+    this.ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    this.roundRect(x, y, width, height, 2);
+    this.ctx.fill();
+    if (ratio > 0) {
+      this.ctx.fillStyle = fillColor;
+      this.roundRect(x + 1, y + 1, Math.max(2, (width - 2) * ratio), height - 2, 1.5);
+      this.ctx.fill();
+    }
+    this.ctx.restore();
+  }
+
+  private drawLootChest(rect: HitRect, nowMs: number): void {
+    const bob = Math.sin(nowMs / 220) * 2.5;
+    const x = rect.x;
+    const y = rect.y + bob;
+    const w = rect.width;
+    const h = rect.height;
+
+    this.ctx.save();
+    // Glow
+    this.ctx.shadowColor = "rgba(251, 191, 36, 0.85)";
+    this.ctx.shadowBlur = 8;
+    // Chest body
+    this.ctx.fillStyle = "#b45309";
+    this.roundRect(x + 2, y + 8, w - 4, h - 10, 4);
+    this.ctx.fill();
+    // Chest lid
+    this.ctx.fillStyle = "#d97706";
+    this.roundRect(x + 1, y + 4, w - 2, 9, 3);
+    this.ctx.fill();
+    // Gold trim + clasp
+    this.ctx.strokeStyle = "#fde68a";
+    this.ctx.lineWidth = 1.5;
+    this.roundRect(x + 2, y + 4, w - 4, h - 6, 3);
+    this.ctx.stroke();
+    this.ctx.fillStyle = "#fef08a";
+    this.ctx.fillRect(x + w / 2 - 2.5, y + 10, 5, 5);
+    this.ctx.restore();
+  }
+
+  private roundRect(x: number, y: number, w: number, h: number, r: number): void {
+    this.ctx.beginPath();
+    this.ctx.moveTo(x + r, y);
+    this.ctx.lineTo(x + w - r, y);
+    this.ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    this.ctx.lineTo(x + w, y + h - r);
+    this.ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    this.ctx.lineTo(x + r, y + h);
+    this.ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    this.ctx.lineTo(x, y + r);
+    this.ctx.quadraticCurveTo(x, y, x + r, y);
+    this.ctx.closePath();
   }
 }

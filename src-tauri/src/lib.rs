@@ -5,6 +5,7 @@ pub mod logging;
 pub mod notifications;
 pub mod platform;
 pub mod settings;
+pub mod sim;
 pub mod state;
 pub mod traits;
 
@@ -19,12 +20,14 @@ use tauri_plugin_autostart::MacosLauncher;
 use crate::assets::watcher::spawn_pet_watcher;
 use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
-    apply_and_broadcast_settings_patch, bootstrap_state, delete_reminder, dismiss_notification,
-    get_activity_stats, list_reminders, open_logs_folder, sync_autostart_state, update_hit_rects,
-    update_settings, upsert_reminder,
+    apply_and_broadcast_settings_patch, bootstrap_state, claim_loot, delete_reminder,
+    dismiss_notification, ensure_rpg_engine_ready, equip_item, get_activity_stats, get_inventory,
+    list_reminders, open_logs_folder, select_active_pet, set_mode, sync_autostart_state,
+    update_hit_rects, update_settings, upsert_reminder,
 };
 use crate::ipc::events::{
-    emit_input_pulse, emit_notification_card, emit_notification_expire, emit_overlay_visibility,
+    emit_companion_action, emit_input_pulse, emit_notification_card, emit_notification_expire,
+    emit_overlay_visibility, emit_rpg_snapshot, emit_rpg_tick,
 };
 use crate::ipc::protocol::handle_pet_asset_request;
 use crate::ipc::types::NotificationCard;
@@ -47,10 +50,14 @@ use crate::platform::taskbar::{
 use crate::settings::{
     load_or_recover, InputTrackingSettingsPatch, RpgSettingsPatch, SettingsPatch,
 };
+use crate::sim::companion::CompanionAction;
+use crate::sim::rpg::compute_engagement_distance;
+use crate::sim::SimDeltaClamper;
 use crate::state::{AppState, AppStateInit, TrayMenuItems};
 use crate::traits::{DisplayProbe, FullscreenProbe};
 
 const DISPLAY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const SIM_TICK_INTERVAL: Duration = Duration::from_millis(500);
 const INPUT_PULSE_INTERVAL: Duration = Duration::from_millis(500);
 const INPUT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
 const NOTIFICATION_TICK_INTERVAL: Duration = Duration::from_millis(250);
@@ -203,6 +210,16 @@ fn sync_overlay_placement_and_visibility(
             let _ = window.hide();
         }
         emit_overlay_visibility(app, next_visible, next_reason);
+
+        // On visibility resume (false -> true) in Idle RPG Mode, emit a fresh authoritative snapshot
+        // so the frontend snaps cleanly without replaying hidden ticks.
+        if next_visible && !initial_setup && settings.rpg.rpg_active {
+            if let Ok(mut guard) = state.sim.rpg.lock() {
+                if let Some(engine) = guard.as_mut() {
+                    emit_rpg_snapshot(app, engine.build_snapshot());
+                }
+            }
+        }
     }
 }
 
@@ -514,6 +531,169 @@ fn spawn_notification_loop(app: AppHandle, action_center: WinRtActionCenterBridg
     });
 }
 
+fn spawn_sim_loop(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let shutdown = state.shutdown.clone();
+    let mut settings_rx = state.settings_tx.subscribe();
+
+    tauri::async_runtime::spawn(async move {
+        let mut clamper = SimDeltaClamper::new();
+        let mut ticker = tokio::time::interval(SIM_TICK_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = ticker.tick() => {},
+                changed = settings_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let next = settings_rx.borrow_and_update().clone();
+                    if next.rpg.rpg_active {
+                        let state = app.state::<AppState>();
+                        if ensure_rpg_engine_ready(&state).await.is_ok() {
+                            if let Ok(mut guard) = state.sim.rpg.lock() {
+                                if let Some(engine) = guard.as_mut() {
+                                    emit_rpg_snapshot(&app, engine.build_snapshot());
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            let now_ms = now_unix_ms();
+            if clamper.ticks_for_now(now_ms) == 0 {
+                continue;
+            }
+
+            let state = app.state::<AppState>();
+            let settings = state.current_settings();
+            let overlay_visible = state
+                .overlay
+                .read()
+                .map(|o| o.visible)
+                .unwrap_or(true);
+
+            if !settings.rpg.rpg_active {
+                if overlay_visible {
+                    let action = {
+                        let Ok(mut comp) = state.sim.companion.lock() else {
+                            continue;
+                        };
+                        let Ok(mut rng) = state.sim.rng.lock() else {
+                            continue;
+                        };
+                        comp.tick(&mut *rng)
+                    };
+                    if let Some(act) = action {
+                        emit_companion_action(&app, act);
+                    }
+                }
+                continue;
+            }
+
+            if let Err(err) = ensure_rpg_engine_ready(&state).await {
+                tracing::warn!(%err, "Failed to initialize RPG engine");
+                continue;
+            }
+
+            // Compute dynamic engagement distance from rendered sprite width vs Overlay logical width
+            let (overlay_logical_width, sprite_width) = {
+                let overlay_w = state
+                    .overlay
+                    .read()
+                    .ok()
+                    .and_then(|o| {
+                        o.placement.as_ref().map(|p| {
+                            let dpi = if p.dpi_scale > 0.0 { p.dpi_scale } else { 1.0 };
+                            f64::from(p.rect.width()) / dpi
+                        })
+                    })
+                    .unwrap_or(480.0);
+                let cell_w = state
+                    .active_pet_meta
+                    .read()
+                    .map(|m| f64::from(m.cell_width))
+                    .unwrap_or(192.0);
+                (overlay_w, cell_w * f64::from(settings.taskbar.sprite_scale))
+            };
+            let d_engage = compute_engagement_distance(sprite_width, overlay_logical_width);
+            let discovered_pets = state
+                .sim
+                .discovered_pets_cache
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let now_secs = now_ms / 1_000;
+
+            let (tick_output, snapshot_for_persist) = {
+                let Ok(mut rpg_guard) = state.sim.rpg.lock() else {
+                    continue;
+                };
+                let Some(engine) = rpg_guard.as_mut() else {
+                    continue;
+                };
+                let Ok(mut rng) = state.sim.rng.lock() else {
+                    continue;
+                };
+                let output = engine.tick(
+                    d_engage,
+                    settings.rpg.auto_advance_waves,
+                    &discovered_pets,
+                    &settings.rpg.excluded_enemy_slugs,
+                    now_secs,
+                    &mut *rng,
+                );
+                let persist_pair = if output.persist_needed {
+                    Some((engine.pet_state().clone(), engine.profile().clone()))
+                } else {
+                    None
+                };
+                (output, persist_pair)
+            };
+
+            // Persist any auto-claimed loot items to SQLite inventory_items
+            for claimed in tick_output.claimed_loot_items {
+                if let Err(err) = state
+                    .db
+                    .add_inventory_item(
+                        claimed.item_id,
+                        claimed.item_type,
+                        claimed.item_name,
+                        claimed.bonuses,
+                        now_secs,
+                    )
+                    .await
+                {
+                    tracing::warn!(%err, "Failed to persist auto-claimed loot item");
+                }
+            }
+
+            // Persist discrete RPG milestones (KO, level-up, Wave clear/defeat, loot claim)
+            if let Some((pet_state, profile)) = snapshot_for_persist {
+                if let Err(err) = state.db.save_pet_state(pet_state).await {
+                    tracing::warn!(%err, "Failed to persist PetState milestone");
+                }
+                if let Err(err) = state.db.save_rpg_profile(profile).await {
+                    tracing::warn!(%err, "Failed to persist RpgProfile milestone");
+                }
+            }
+
+            // Emit IPC updates only while Overlay is visible (simulation still ran authoritatively above)
+            if overlay_visible {
+                if let Some(wave_snap) = tick_output.wave_snapshot {
+                    emit_rpg_snapshot(&app, wave_snap);
+                } else {
+                    emit_rpg_tick(&app, tick_output.tick_diff);
+                }
+            }
+        }
+    });
+}
+
 fn perform_ordered_shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         if !state.shutdown.is_cancelled() {
@@ -532,6 +712,25 @@ fn perform_ordered_shutdown(app: &AppHandle) {
                         .flush_input_bucket_blocking(bucket_start, rpg_active, keys, clicks)
                 {
                     tracing::warn!(%err, "Failed to flush final input bucket on shutdown");
+                }
+            }
+
+            // Persist active Pet HP/XP/current_wave and global rpg_profile before closing SQLite
+            let rpg_to_save = state
+                .sim
+                .rpg
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|e| (e.pet_state().clone(), e.profile().clone())));
+            if let Some((mut pet_state, mut profile)) = rpg_to_save {
+                let now_secs = now_unix_secs();
+                pet_state.updated_at = now_secs;
+                profile.updated_at = now_secs;
+                if let Err(err) = state.db.save_pet_state_blocking(pet_state) {
+                    tracing::warn!(%err, "Failed to persist final PetState on shutdown");
+                }
+                if let Err(err) = state.db.save_rpg_profile_blocking(profile) {
+                    tracing::warn!(%err, "Failed to persist final RpgProfile on shutdown");
                 }
             }
 
@@ -604,6 +803,8 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                 };
                 if let Err(err) = apply_and_broadcast_settings_patch(app, &state, patch) {
                     tracing::error!(%err, "Failed to toggle Companion / Idle RPG Mode");
+                } else if !next {
+                    emit_companion_action(app, CompanionAction::Idle);
                 }
             }
             TRAY_ID_TOGGLE_INPUT => {
@@ -693,6 +894,11 @@ pub fn run() {
             bootstrap_state,
             update_settings,
             update_hit_rects,
+            set_mode,
+            select_active_pet,
+            claim_loot,
+            equip_item,
+            get_inventory,
             dismiss_notification,
             upsert_reminder,
             delete_reminder,
@@ -719,7 +925,10 @@ pub fn run() {
 
             tracing::info!("Starting Tap Pet");
 
-            let load_outcome = load_or_recover(&settings_path, now_unix_secs())?;
+            let mut load_outcome = load_or_recover(&settings_path, now_unix_secs())?;
+            if load_outcome.settings.rpg.start_in_rpg_mode {
+                load_outcome.settings.rpg.rpg_active = true;
+            }
             let db = DbActorHandle::spawn_file(db_path)?;
             let raw_input = match RawInputHandle::spawn(&load_outcome.settings.input_tracking) {
                 Ok(handle) => handle,
@@ -771,6 +980,7 @@ pub fn run() {
             }
 
             spawn_pet_watcher(app.handle().clone());
+            spawn_sim_loop(app.handle().clone());
             spawn_input_flusher(app.handle().clone());
             spawn_notification_loop(app.handle().clone(), action_center_bridge);
 

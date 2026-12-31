@@ -149,7 +149,10 @@ impl Default for InputTrackingSettings {
 #[serde(default)]
 pub struct RpgSettings {
     pub rpg_active: bool,
+    pub start_in_rpg_mode: bool,
     pub auto_advance_waves: bool,
+    pub show_damage_numbers: bool,
+    pub show_health_bars: bool,
     pub excluded_enemy_slugs: Vec<String>,
 }
 
@@ -157,7 +160,10 @@ impl Default for RpgSettings {
     fn default() -> Self {
         Self {
             rpg_active: false,
+            start_in_rpg_mode: false,
             auto_advance_waves: true,
+            show_damage_numbers: true,
+            show_health_bars: true,
             excluded_enemy_slugs: Vec::new(),
         }
     }
@@ -247,7 +253,10 @@ pub struct InputTrackingSettingsPatch {
 #[serde(default)]
 pub struct RpgSettingsPatch {
     pub rpg_active: Option<bool>,
+    pub start_in_rpg_mode: Option<bool>,
     pub auto_advance_waves: Option<bool>,
+    pub show_damage_numbers: Option<bool>,
+    pub show_health_bars: Option<bool>,
     pub excluded_enemy_slugs: Option<Vec<String>>,
 }
 
@@ -362,8 +371,17 @@ impl AppSettings {
             if let Some(v) = r.rpg_active {
                 self.rpg.rpg_active = v;
             }
+            if let Some(v) = r.start_in_rpg_mode {
+                self.rpg.start_in_rpg_mode = v;
+            }
             if let Some(v) = r.auto_advance_waves {
                 self.rpg.auto_advance_waves = v;
+            }
+            if let Some(v) = r.show_damage_numbers {
+                self.rpg.show_damage_numbers = v;
+            }
+            if let Some(v) = r.show_health_bars {
+                self.rpg.show_health_bars = v;
             }
             if let Some(v) = r.excluded_enemy_slugs {
                 self.rpg.excluded_enemy_slugs = v;
