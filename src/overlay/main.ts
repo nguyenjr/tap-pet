@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  BootstrapPayload,
   HitRect,
-  OverlayBootstrapPayload,
   OverlayVisibilityEvent,
 } from "../types/ipc.generated";
 import { OverlayRenderer } from "./renderer";
@@ -23,7 +23,7 @@ async function initOverlay(): Promise<void> {
     throw new Error("Missing #overlay-canvas element");
   }
 
-  const bootstrap = await invoke<OverlayBootstrapPayload>("get_overlay_bootstrap");
+  const bootstrap = await invoke<BootstrapPayload>("bootstrap_state");
 
   const renderer = new OverlayRenderer(
     canvas,

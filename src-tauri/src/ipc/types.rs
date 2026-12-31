@@ -1,14 +1,25 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::db::queries::{DiscoveredPet, PetState, RpgProfile};
 use crate::settings::AppSettings;
 
 pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay:visibility";
+pub const PETS_CATALOG_UPDATED_EVENT: &str = "pets:catalog_updated";
+pub const NOTIFICATION_SHOW_EVENT: &str = "notification:show";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct OverlayVisibilityEvent {
     pub visible: bool,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct NotificationCard {
+    pub card_id: String,
+    pub source: String,
+    pub title: String,
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -39,16 +50,24 @@ impl Default for PetAssetMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-pub struct OverlayBootstrapPayload {
+pub struct BootstrapPayload {
     pub settings: AppSettings,
+    pub discovered_pets: Vec<DiscoveredPet>,
     pub active_pet: PetAssetMeta,
+    pub active_pet_state: PetState,
+    pub rpg_profile: RpgProfile,
+    pub action_center_available: bool,
+    pub settings_recovered: bool,
 }
 
 /// Renders the canonical TypeScript bindings file from `ts-rs` type declarations.
 pub fn render_typescript_bindings() -> String {
     use crate::platform::geometry::HitRect;
     use crate::settings::{
-        GeneralSettings, OverlayWidth, PetSettings, TaskbarAnchor, TaskbarSettings,
+        GeneralSettings, GeneralSettingsPatch, InputTrackingSettings, InputTrackingSettingsPatch,
+        NotificationSettings, NotificationSettingsPatch, OverlayWidth, PetSettings,
+        PetSettingsPatch, RpgSettings, RpgSettingsPatch, SettingsPatch, TaskbarAnchor,
+        TaskbarSettings, TaskbarSettingsPatch,
     };
 
     let header = "// This file is generated from Rust IPC types via `ts-rs`.\n\
@@ -60,11 +79,25 @@ pub fn render_typescript_bindings() -> String {
         TaskbarSettings::decl(),
         GeneralSettings::decl(),
         PetSettings::decl(),
+        NotificationSettings::decl(),
+        InputTrackingSettings::decl(),
+        RpgSettings::decl(),
         AppSettings::decl(),
+        GeneralSettingsPatch::decl(),
+        TaskbarSettingsPatch::decl(),
+        PetSettingsPatch::decl(),
+        NotificationSettingsPatch::decl(),
+        InputTrackingSettingsPatch::decl(),
+        RpgSettingsPatch::decl(),
+        SettingsPatch::decl(),
         HitRect::decl(),
         OverlayVisibilityEvent::decl(),
+        NotificationCard::decl(),
         PetAssetMeta::decl(),
-        OverlayBootstrapPayload::decl(),
+        DiscoveredPet::decl(),
+        PetState::decl(),
+        RpgProfile::decl(),
+        BootstrapPayload::decl(),
     ];
 
     let mut out = String::from(header);
