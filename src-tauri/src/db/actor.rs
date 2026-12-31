@@ -6,14 +6,16 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::db::queries::{
-    checkpoint_wal_truncate, delete_reminder, flush_input_bucket, get_activity_stats,
-    get_due_reminders, get_or_create_pet_state, get_rpg_profile, insert_notification_log_and_prune,
-    list_discovered_pets, list_notification_log, list_reminders, mark_reminder_fired,
-    save_pet_state, sync_discovered_pets, upsert_reminder, ActivityStats, DiscoveredPet,
-    NotificationLogEntry, PetState, RpgProfile,
+    add_inventory_item, checkpoint_wal_truncate, compute_pet_equipment_bonuses, delete_reminder,
+    equip_item, flush_input_bucket, get_activity_stats, get_due_reminders, get_or_create_pet_state,
+    get_rpg_profile, insert_notification_log_and_prune, list_discovered_pets, list_equipped_items,
+    list_inventory_items, list_notification_log, list_reminders, mark_reminder_fired,
+    save_pet_state, save_rpg_profile, sync_discovered_pets, upsert_reminder, ActivityStats,
+    DiscoveredPet, EquippedItem, InventoryItem, NotificationLogEntry, PetState, RpgProfile,
 };
 use crate::db::{open_file_connection, open_in_memory_connection};
 use crate::notifications::reminders::{ReminderInput, ReminderRecord};
+use crate::sim::catalog::{EquipmentType, StatBonus};
 
 const DB_CHANNEL_CAPACITY: usize = 128;
 
@@ -37,6 +39,36 @@ pub enum DbCommand {
     },
     GetRpgProfile {
         reply: oneshot::Sender<Result<RpgProfile, String>>,
+    },
+    SaveRpgProfile {
+        profile: RpgProfile,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    AddInventoryItem {
+        item_id: String,
+        item_type: EquipmentType,
+        name: String,
+        stat_bonus: StatBonus,
+        now_secs: i64,
+        reply: oneshot::Sender<Result<InventoryItem, String>>,
+    },
+    ListInventoryItems {
+        reply: oneshot::Sender<Result<Vec<InventoryItem>, String>>,
+    },
+    ListEquippedItems {
+        pet_slug: Option<String>,
+        reply: oneshot::Sender<Result<Vec<EquippedItem>, String>>,
+    },
+    EquipItem {
+        pet_slug: String,
+        slot: String,
+        item_id: Option<String>,
+        now_secs: i64,
+        reply: oneshot::Sender<Result<Vec<EquippedItem>, String>>,
+    },
+    ComputePetEquipmentBonuses {
+        pet_slug: String,
+        reply: oneshot::Sender<Result<StatBonus, String>>,
     },
     FlushInputBucket {
         bucket_start: i64,
@@ -159,6 +191,59 @@ impl DbActorHandle {
                         }
                         DbCommand::GetRpgProfile { reply } => {
                             let res = get_rpg_profile(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::SaveRpgProfile { profile, reply } => {
+                            let res = save_rpg_profile(&conn, &profile).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::AddInventoryItem {
+                            item_id,
+                            item_type,
+                            name,
+                            stat_bonus,
+                            now_secs,
+                            reply,
+                        } => {
+                            let res = add_inventory_item(
+                                &conn,
+                                &item_id,
+                                item_type,
+                                &name,
+                                &stat_bonus,
+                                now_secs,
+                            )
+                            .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::ListInventoryItems { reply } => {
+                            let res = list_inventory_items(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::ListEquippedItems { pet_slug, reply } => {
+                            let res = list_equipped_items(&conn, pet_slug.as_deref())
+                                .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::EquipItem {
+                            pet_slug,
+                            slot,
+                            item_id,
+                            now_secs,
+                            reply,
+                        } => {
+                            let res = equip_item(
+                                &mut conn,
+                                &pet_slug,
+                                &slot,
+                                item_id.as_deref(),
+                                now_secs,
+                            );
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::ComputePetEquipmentBonuses { pet_slug, reply } => {
+                            let res = compute_pet_equipment_bonuses(&conn, &pet_slug)
+                                .map_err(|e| e.to_string());
                             let _ = reply.send(res);
                         }
                         DbCommand::FlushInputBucket {
@@ -320,10 +405,117 @@ impl DbActorHandle {
             .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
+    pub fn save_pet_state_blocking(&self, state: PetState) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .blocking_send(DbCommand::SavePetState { state, reply })
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.blocking_recv()
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
     pub async fn get_rpg_profile(&self) -> Result<RpgProfile, String> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(DbCommand::GetRpgProfile { reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn save_rpg_profile(&self, profile: RpgProfile) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::SaveRpgProfile { profile, reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub fn save_rpg_profile_blocking(&self, profile: RpgProfile) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .blocking_send(DbCommand::SaveRpgProfile { profile, reply })
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.blocking_recv()
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn add_inventory_item(
+        &self,
+        item_id: String,
+        item_type: EquipmentType,
+        name: String,
+        stat_bonus: StatBonus,
+        now_secs: i64,
+    ) -> Result<InventoryItem, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::AddInventoryItem {
+                item_id,
+                item_type,
+                name,
+                stat_bonus,
+                now_secs,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn list_inventory_items(&self) -> Result<Vec<InventoryItem>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListInventoryItems { reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn list_equipped_items(
+        &self,
+        pet_slug: Option<String>,
+    ) -> Result<Vec<EquippedItem>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListEquippedItems { pet_slug, reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn equip_item(
+        &self,
+        pet_slug: String,
+        slot: String,
+        item_id: Option<String>,
+        now_secs: i64,
+    ) -> Result<Vec<EquippedItem>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::EquipItem {
+                pet_slug,
+                slot,
+                item_id,
+                now_secs,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn compute_pet_equipment_bonuses(&self, pet_slug: String) -> Result<StatBonus, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ComputePetEquipmentBonuses { pet_slug, reply })
             .await
             .map_err(|_| "SQLite actor channel closed".to_string())?;
         rx.await

@@ -39,7 +39,7 @@ export type NotificationSettings = { hydration_enabled: boolean, hydration_inter
 
 export type InputTrackingSettings = { enabled: boolean, count_keystrokes: boolean, count_mouse_clicks: boolean, ignore_key_repeat: boolean, max_inputs_per_sec: number, };
 
-export type RpgSettings = { rpg_active: boolean, auto_advance_waves: boolean, excluded_enemy_slugs: Array<string>, };
+export type RpgSettings = { rpg_active: boolean, start_in_rpg_mode: boolean, auto_advance_waves: boolean, show_damage_numbers: boolean, show_health_bars: boolean, excluded_enemy_slugs: Array<string>, };
 
 export type AppSettings = { version: number, general: GeneralSettings, taskbar: TaskbarSettings, pet: PetSettings, notifications: NotificationSettings, input_tracking: InputTrackingSettings, rpg: RpgSettings, };
 
@@ -57,7 +57,7 @@ export type NotificationSettingsPatch = { hydration_enabled: boolean | null, hyd
 
 export type InputTrackingSettingsPatch = { enabled: boolean | null, count_keystrokes: boolean | null, count_mouse_clicks: boolean | null, ignore_key_repeat: boolean | null, max_inputs_per_sec: number | null, };
 
-export type RpgSettingsPatch = { rpg_active: boolean | null, auto_advance_waves: boolean | null, excluded_enemy_slugs: Array<string> | null, };
+export type RpgSettingsPatch = { rpg_active: boolean | null, start_in_rpg_mode: boolean | null, auto_advance_waves: boolean | null, show_damage_numbers: boolean | null, show_health_bars: boolean | null, excluded_enemy_slugs: Array<string> | null, };
 
 export type SettingsPatch = { general: GeneralSettingsPatch | null, taskbar: TaskbarSettingsPatch | null, pet: PetSettingsPatch | null, notifications: NotificationSettingsPatch | null, input_tracking: InputTrackingSettingsPatch | null, rpg: RpgSettingsPatch | null, };
 
@@ -91,6 +91,34 @@ export type PetState = { pet_slug: string, level: number, xp: number, current_wa
 
 export type RpgProfile = { gold: number, focus_shards: number, highest_wave: number, total_kills: number, updated_at: number, };
 
+export type EquipmentType = "weapon" | "charm";
+
+export type StatBonus = { attack_bonus: number, defense_bonus: number, hp_bonus: number, crit_bonus: number, };
+
+export type InventoryItem = { item_id: string, item_type: string, name: string, quantity: number, equipped_count: number, stat_bonus: StatBonus, acquired_at: number, };
+
+export type EquippedItem = { pet_slug: string, slot: string, item_id: string, equipped_at: number, };
+
+export type InventorySnapshot = { inventory: Array<InventoryItem>, equipped: Array<EquippedItem>, };
+
+export type RpgAnimState = "resting" | "marching_right" | "marching_left" | "victory" | "attacking" | "defeated" | "loot_waiting" | "charging_skill" | "boss_telegraph";
+
+export type RpgEnemyState = { id: number, slug: string, display_name: string, sprite_url: string, atlas_version: number, is_boss: boolean, is_shadow_clone: boolean, x: number, hp_current: number, hp_max: number, attack: number, defense: number, xp_reward: number, gold_reward: number, anim_state: RpgAnimState, alive: boolean, };
+
+export type PendingLootDrop = { drop_id: number, item_id: string, item_name: string, item_type: EquipmentType, bonuses: StatBonus, x: number, ticks_remaining: number, };
+
+export type LootClaimResult = { claimed: boolean, item_id: string | null, item_name: string | null, item_type: EquipmentType | null, };
+
+export type CombatEvent = { "kind": "damage", target_is_pet: boolean, enemy_id: number | null, amount: number, is_crit: boolean, is_skill: boolean, x: number, } | { "kind": "enemy_ko", enemy_id: number, xp_gained: number, gold_gained: number, x: number, } | { "kind": "level_up", new_level: number, } | { "kind": "loot_dropped", drop_id: number, item_name: string, x: number, } | { "kind": "loot_claimed", drop_id: number, item_id: string, item_name: string, auto_claimed: boolean, } | { "kind": "wave_cleared", wave: number, next_wave: number, } | { "kind": "pet_defeated", previous_wave: number, next_wave: number, };
+
+export type RpgSnapshot = { seq: number, pet_slug: string, pet_level: number, pet_xp: number, pet_xp_next: number, pet_x: number, pet_hp_current: number, pet_hp_max: number, pet_effective_attack: number, pet_effective_defense: number, pet_effective_crit: number, pet_anim_state: RpgAnimState, wave: number, is_boss_wave: boolean, highest_wave: number, gold: number, total_kills: number, enemies: Array<RpgEnemyState>, pending_loot: PendingLootDrop | null, events: Array<CombatEvent>, };
+
+export type RpgEnemyTickDelta = { id: number, x: number, hp_current: number, anim_state: RpgAnimState, alive: boolean, };
+
+export type RpgTickDiff = { seq: number, pet_x: number, pet_hp_current: number, pet_hp_max: number, pet_level: number, pet_xp: number, pet_xp_next: number, pet_anim_state: RpgAnimState, wave: number, gold: number, enemies: Array<RpgEnemyTickDelta>, pending_loot: PendingLootDrop | null, events: Array<CombatEvent>, };
+
+export type CompanionAction = { "kind": "patrol_to", x: number, } | { "kind": "idle" } | { "kind": "wave" } | { "kind": "jump" } | { "kind": "react_to_notification" };
+
 export type DailyActivityPoint = { 
 /**
  * UTC date formatted as `YYYY-MM-DD`.
@@ -101,4 +129,4 @@ export type HourlyActivityPoint = { hour: number, keys: number, clicks: number, 
 
 export type ActivityStats = { total_keys: number, total_clicks: number, daily_heatmap: Array<DailyActivityPoint>, peak_hours: Array<HourlyActivityPoint>, companion_keys: number, companion_clicks: number, rpg_keys: number, rpg_clicks: number, };
 
-export type BootstrapPayload = { settings: AppSettings, discovered_pets: Array<DiscoveredPet>, active_pet: PetAssetMeta, active_pet_state: PetState, rpg_profile: RpgProfile, active_notification: NotificationCard | null, action_center_status: ActionCenterStatus, action_center_available: boolean, settings_recovered: boolean, };
+export type BootstrapPayload = { settings: AppSettings, discovered_pets: Array<DiscoveredPet>, active_pet: PetAssetMeta, active_pet_state: PetState, rpg_profile: RpgProfile, rpg_snapshot: RpgSnapshot | null, inventory: Array<InventoryItem>, equipped_items: Array<EquippedItem>, active_notification: NotificationCard | null, action_center_status: ActionCenterStatus, action_center_available: boolean, settings_recovered: boolean, };

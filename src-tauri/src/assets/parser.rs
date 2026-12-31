@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::db::queries::DiscoveredPet;
-use crate::ipc::protocol::PetPackEntry;
+use crate::ipc::protocol::{
+    allowed_sprite_mime_type, is_safe_single_filename, is_valid_slug, PetPackEntry,
+};
 use crate::ipc::types::PetAssetMeta;
 
 pub const DEFAULT_CELL_WIDTH: u32 = 192;
@@ -142,28 +144,8 @@ fn positive_u32(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<u
     None
 }
 
-fn is_safe_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && slug != "."
-        && slug != ".."
-        && !slug.contains("..")
-        && !slug.contains(['/', '\\', ':', '\0'])
-}
-
 fn is_safe_sprite_filename(name: &str) -> bool {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains("..")
-        || name.contains(['/', '\\', ':', '\0'])
-    {
-        return false;
-    }
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("png" | "webp"))
+    is_safe_single_filename(name) && allowed_sprite_mime_type(name).is_some()
 }
 
 /// Permissively parses a local Pet Pack directory containing `pet.json` and a `.png`/`.webp` spritesheet.
@@ -190,7 +172,7 @@ pub fn parse_pet_pack_dir(dir: &Path) -> Result<ParsedPetPack, ParsePackError> {
     let slug = non_empty_str(obj, &["slug"])
         .unwrap_or(folder_name)
         .to_string();
-    if !is_safe_slug(&slug) {
+    if !is_valid_slug(&slug) {
         return Err(ParsePackError::InvalidSlug(slug));
     }
 

@@ -54,7 +54,7 @@ pub fn parse_pet_asset_uri(uri: &str) -> Result<(String, String), AssetError> {
     Ok((slug.to_string(), filename.to_string()))
 }
 
-fn is_valid_slug(slug: &str) -> bool {
+pub fn is_valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && !slug.contains(['/', '\\', ':', '\0'])
         && slug != "."
@@ -62,7 +62,7 @@ fn is_valid_slug(slug: &str) -> bool {
         && !slug.contains("..")
 }
 
-fn is_safe_single_filename(filename: &str) -> bool {
+pub fn is_safe_single_filename(filename: &str) -> bool {
     if filename.is_empty()
         || filename == "."
         || filename == ".."
@@ -74,7 +74,7 @@ fn is_safe_single_filename(filename: &str) -> bool {
     !Path::new(filename).is_absolute()
 }
 
-fn allowed_mime_type(filename: &str) -> Option<&'static str> {
+pub fn allowed_sprite_mime_type(filename: &str) -> Option<&'static str> {
     let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())?
@@ -118,7 +118,8 @@ pub fn resolve_pet_asset(
         return Err(AssetError::InvalidFilename);
     }
 
-    let mime_type = allowed_mime_type(filename).ok_or(AssetError::UnsupportedExtension)?;
+    let mime_type =
+        allowed_sprite_mime_type(filename).ok_or(AssetError::UnsupportedExtension)?;
 
     let pack = catalog
         .iter()

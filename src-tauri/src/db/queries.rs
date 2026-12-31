@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::notifications::reminders::{ReminderInput, ReminderRecord, ScheduleType};
+use crate::sim::catalog::{EquipmentType, StatBonus};
 
 /// Indexed Pet Pack row persisted in `discovered_pets`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -290,6 +291,270 @@ pub fn get_rpg_profile(conn: &Connection) -> rusqlite::Result<RpgProfile> {
             })
         },
     )
+}
+
+pub fn save_rpg_profile(conn: &Connection, profile: &RpgProfile) -> rusqlite::Result<()> {
+    conn.execute(
+        r#"
+        UPDATE rpg_profile
+        SET gold = ?1,
+            focus_shards = ?2,
+            highest_wave = ?3,
+            total_kills = ?4,
+            updated_at = ?5
+        WHERE id = 1
+        "#,
+        params![
+            profile.gold,
+            profile.focus_shards,
+            i64::from(profile.highest_wave.max(1)),
+            i64::from(profile.total_kills),
+            profile.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Stackable Equipment inventory item persisted in `inventory_items`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+pub struct InventoryItem {
+    pub item_id: String,
+    pub item_type: String,
+    pub name: String,
+    pub quantity: u32,
+    pub equipped_count: u32,
+    pub stat_bonus: StatBonus,
+    #[ts(type = "number")]
+    pub acquired_at: i64,
+}
+
+/// Per-Pet Equipment slot assignment persisted in `equipped_items`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct EquippedItem {
+    pub pet_slug: String,
+    pub slot: String,
+    pub item_id: String,
+    #[ts(type = "number")]
+    pub equipped_at: i64,
+}
+
+/// Adds 1 copy of an Equipment item into `inventory_items` (stacking quantity on conflict).
+pub fn add_inventory_item(
+    conn: &Connection,
+    item_id: &str,
+    item_type: EquipmentType,
+    name: &str,
+    stat_bonus: &StatBonus,
+    now_secs: i64,
+) -> rusqlite::Result<InventoryItem> {
+    let bonus_json = serde_json::to_string(stat_bonus).unwrap_or_else(|_| "{}".to_string());
+    conn.execute(
+        r#"
+        INSERT INTO inventory_items (item_id, item_type, name, quantity, stat_bonus_json, acquired_at)
+        VALUES (?1, ?2, ?3, 1, ?4, ?5)
+        ON CONFLICT(item_id) DO UPDATE SET
+            quantity = inventory_items.quantity + 1,
+            name = excluded.name,
+            stat_bonus_json = excluded.stat_bonus_json
+        "#,
+        params![item_id, item_type.as_db_str(), name, bonus_json, now_secs],
+    )?;
+
+    conn.query_row(
+        r#"
+        SELECT i.item_id, i.item_type, i.name, i.quantity, i.stat_bonus_json, i.acquired_at,
+               (SELECT COUNT(*) FROM equipped_items e WHERE e.item_id = i.item_id) AS eq_cnt
+        FROM inventory_items i
+        WHERE i.item_id = ?1
+        "#,
+        [item_id],
+        |row| {
+            let bonus_raw: Option<String> = row.get(4)?;
+            let stat_bonus = bonus_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<StatBonus>(s).ok())
+                .unwrap_or_default();
+            Ok(InventoryItem {
+                item_id: row.get(0)?,
+                item_type: row.get(1)?,
+                name: row.get(2)?,
+                quantity: row.get::<_, i64>(3)?.max(0) as u32,
+                equipped_count: row.get::<_, i64>(6)?.max(0) as u32,
+                stat_bonus,
+                acquired_at: row.get(5)?,
+            })
+        },
+    )
+}
+
+pub fn list_inventory_items(conn: &Connection) -> rusqlite::Result<Vec<InventoryItem>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT i.item_id, i.item_type, i.name, i.quantity, i.stat_bonus_json, i.acquired_at,
+               (SELECT COUNT(*) FROM equipped_items e WHERE e.item_id = i.item_id) AS eq_cnt
+        FROM inventory_items i
+        ORDER BY i.item_type ASC, i.name ASC
+        "#,
+    )?;
+
+    let rows = stmt.query_map([], |row| {
+        let bonus_raw: Option<String> = row.get(4)?;
+        let stat_bonus = bonus_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<StatBonus>(s).ok())
+            .unwrap_or_default();
+        Ok(InventoryItem {
+            item_id: row.get(0)?,
+            item_type: row.get(1)?,
+            name: row.get(2)?,
+            quantity: row.get::<_, i64>(3)?.max(0) as u32,
+            equipped_count: row.get::<_, i64>(6)?.max(0) as u32,
+            stat_bonus,
+            acquired_at: row.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn list_equipped_items(
+    conn: &Connection,
+    pet_slug: Option<&str>,
+) -> rusqlite::Result<Vec<EquippedItem>> {
+    if let Some(slug) = pet_slug {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT pet_slug, slot, item_id, equipped_at
+            FROM equipped_items
+            WHERE pet_slug = ?1
+            ORDER BY slot ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([slug], |row| {
+            Ok(EquippedItem {
+                pet_slug: row.get(0)?,
+                slot: row.get(1)?,
+                item_id: row.get(2)?,
+                equipped_at: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    } else {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT pet_slug, slot, item_id, equipped_at
+            FROM equipped_items
+            ORDER BY pet_slug ASC, slot ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(EquippedItem {
+                pet_slug: row.get(0)?,
+                slot: row.get(1)?,
+                item_id: row.get(2)?,
+                equipped_at: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+}
+
+/// Equips or unequips an Equipment item for `pet_slug` in `slot` (`"weapon"` or `"charm"`).
+/// Enforces `equipped_count <= inventory_items.quantity` atomically inside a transaction.
+pub fn equip_item(
+    conn: &mut Connection,
+    pet_slug: &str,
+    slot: &str,
+    item_id: Option<&str>,
+    now_secs: i64,
+) -> Result<Vec<EquippedItem>, String> {
+    let slot_type = EquipmentType::from_db_str(slot)
+        .ok_or_else(|| format!("invalid equipment slot '{slot}'; expected 'weapon' or 'charm'"))?;
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("failed to begin equipment transaction: {e}"))?;
+
+    match item_id {
+        None => {
+            tx.execute(
+                "DELETE FROM equipped_items WHERE pet_slug = ?1 AND slot = ?2",
+                params![pet_slug, slot_type.as_db_str()],
+            )
+            .map_err(|e| format!("failed to unequip item: {e}"))?;
+        }
+        Some(id) => {
+            let (inv_type, quantity): (String, i64) = tx
+                .query_row(
+                    "SELECT item_type, quantity FROM inventory_items WHERE item_id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|_| format!("equipment item '{id}' is not in inventory"))?;
+
+            if inv_type != slot_type.as_db_str() {
+                return Err(format!(
+                    "cannot equip '{id}' ({inv_type}) into '{slot}' slot"
+                ));
+            }
+
+            let other_equipped: i64 = tx
+                .query_row(
+                    r#"
+                    SELECT COUNT(*)
+                    FROM equipped_items
+                    WHERE item_id = ?1 AND NOT (pet_slug = ?2 AND slot = ?3)
+                    "#,
+                    params![id, pet_slug, slot_type.as_db_str()],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("failed to check equipped count: {e}"))?;
+
+            if other_equipped + 1 > quantity {
+                return Err(format!(
+                    "all {quantity} copy/copies of '{id}' are already equipped by other Pets"
+                ));
+            }
+
+            tx.execute(
+                r#"
+                INSERT INTO equipped_items (pet_slug, slot, item_id, equipped_at)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT(pet_slug, slot) DO UPDATE SET
+                    item_id = excluded.item_id,
+                    equipped_at = excluded.equipped_at
+                "#,
+                params![pet_slug, slot_type.as_db_str(), id, now_secs],
+            )
+            .map_err(|e| format!("failed to equip item: {e}"))?;
+        }
+    }
+
+    tx.commit()
+        .map_err(|e| format!("failed to commit equipment transaction: {e}"))?;
+
+    list_equipped_items(conn, Some(pet_slug)).map_err(|e| e.to_string())
+}
+
+/// Sums the `StatBonus` of all Equipment currently equipped by `pet_slug`.
+pub fn compute_pet_equipment_bonuses(conn: &Connection, pet_slug: &str) -> rusqlite::Result<StatBonus> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT i.stat_bonus_json
+        FROM equipped_items e
+        JOIN inventory_items i ON i.item_id = e.item_id
+        WHERE e.pet_slug = ?1
+        "#,
+    )?;
+    let rows = stmt.query_map([pet_slug], |row| row.get::<_, Option<String>>(0))?;
+    let mut total = StatBonus::default();
+    for row in rows {
+        if let Some(raw) = row? {
+            if let Ok(bonus) = serde_json::from_str::<StatBonus>(&raw) {
+                total = total.combine(bonus);
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on shutdown.
@@ -1013,5 +1278,113 @@ mod tests {
         assert_eq!(capped.len(), 500);
         assert_eq!(capped[0].title, "Bulk 505");
         assert_eq!(capped[499].title, "Bulk 6");
+    }
+
+    #[test]
+    fn equipment_inventory_stacks_and_enforces_equipped_count_le_quantity() {
+        let mut conn = open_in_memory_connection().unwrap();
+        let default_pack = sample_pack("default", "Tap Pet", "bundled://default");
+        let fox_pack = sample_pack("pixel-fox", "Pixel Fox", "C:\\pets\\pixel-fox");
+        sync_discovered_pets(&mut conn, &[default_pack, fox_pack], 1_700_000_000).unwrap();
+
+        let twig_bonus = StatBonus::new(2, 0, 0, 0.0);
+        let clover_bonus = StatBonus::new(0, 1, 0, 0.02);
+
+        // Add 1 Wooden Twig and 1 Lucky Clover
+        let twig = add_inventory_item(
+            &conn,
+            "weapon_wooden_twig",
+            EquipmentType::Weapon,
+            "Wooden Twig",
+            &twig_bonus,
+            1_700_000_001,
+        )
+        .unwrap();
+        assert_eq!(twig.quantity, 1);
+        assert_eq!(twig.equipped_count, 0);
+
+        add_inventory_item(
+            &conn,
+            "charm_lucky_clover",
+            EquipmentType::Charm,
+            "Lucky Clover",
+            &clover_bonus,
+            1_700_000_002,
+        )
+        .unwrap();
+
+        // Equip twig on default Pet
+        let eq = equip_item(
+            &mut conn,
+            "default",
+            "weapon",
+            Some("weapon_wooden_twig"),
+            1_700_000_005,
+        )
+        .unwrap();
+        assert_eq!(eq.len(), 1);
+
+        // Second Pet cannot equip the same single-quantity weapon
+        let err = equip_item(
+            &mut conn,
+            "pixel-fox",
+            "weapon",
+            Some("weapon_wooden_twig"),
+            1_700_000_006,
+        )
+        .unwrap_err();
+        assert!(err.contains("already equipped"), "unexpected err: {err}");
+
+        // Cannot equip a charm into a weapon slot
+        let slot_err = equip_item(
+            &mut conn,
+            "pixel-fox",
+            "weapon",
+            Some("charm_lucky_clover"),
+            1_700_000_007,
+        )
+        .unwrap_err();
+        assert!(slot_err.contains("cannot equip"), "unexpected err: {slot_err}");
+
+        // Acquiring a second Wooden Twig increments quantity to 2 -> pixel-fox can now equip it
+        let twig_stacked = add_inventory_item(
+            &conn,
+            "weapon_wooden_twig",
+            EquipmentType::Weapon,
+            "Wooden Twig",
+            &twig_bonus,
+            1_700_000_010,
+        )
+        .unwrap();
+        assert_eq!(twig_stacked.quantity, 2);
+        assert_eq!(twig_stacked.equipped_count, 1);
+
+        equip_item(
+            &mut conn,
+            "pixel-fox",
+            "weapon",
+            Some("weapon_wooden_twig"),
+            1_700_000_011,
+        )
+        .unwrap();
+
+        // Equip charm on default and verify summed StatBonus
+        equip_item(
+            &mut conn,
+            "default",
+            "charm",
+            Some("charm_lucky_clover"),
+            1_700_000_012,
+        )
+        .unwrap();
+        let bonuses = compute_pet_equipment_bonuses(&conn, "default").unwrap();
+        assert_eq!(bonuses.attack_bonus, 2);
+        assert_eq!(bonuses.defense_bonus, 1);
+        assert!((bonuses.crit_bonus - 0.02).abs() < 1e-9);
+
+        // Unequip weapon from default frees a copy
+        let remaining = equip_item(&mut conn, "default", "weapon", None, 1_700_000_015).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].slot, "charm");
     }
 }

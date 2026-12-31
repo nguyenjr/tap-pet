@@ -1,11 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AppSettings,
   BootstrapPayload,
+  CombatEvent,
+  CompanionAction,
   HitRect,
   NotificationCard,
   NotificationExpireEvent,
   OverlayVisibilityEvent,
+  PetAssetMeta,
+  RpgSnapshot,
+  RpgTickDiff,
 } from "../types/ipc.generated";
 import { playChime } from "./audio";
 import {
@@ -39,11 +45,21 @@ async function initOverlay(): Promise<void> {
   const closeBtn = document.getElementById("notif-close");
 
   const bootstrap = await invoke<BootstrapPayload>("bootstrap_state");
-  const soundEnabled = bootstrap.settings.general.sound_enabled;
-  const soundVolume = bootstrap.settings.general.volume;
+  let soundEnabled = bootstrap.settings.general.sound_enabled;
+  let soundVolume = bootstrap.settings.general.volume;
 
   const notificationStore = new NotificationCardStore();
   let renderer: OverlayRenderer | null = null;
+
+  const playCombatChimes = (events: readonly CombatEvent[]): void => {
+    for (const ev of events) {
+      if (ev.kind === "level_up") {
+        playChime("level_up", soundEnabled, soundVolume);
+      } else if (ev.kind === "loot_dropped" || ev.kind === "loot_claimed") {
+        playChime("loot", soundEnabled, soundVolume);
+      }
+    }
+  };
 
   const positionAndSyncCard = (
     petRect: HitRect,
@@ -140,8 +156,28 @@ async function initOverlay(): Promise<void> {
           positionAndSyncCard(petRect, canvasWidth, canvasHeight);
         }
       },
+      onLootChestClicked: (dropId: number) => {
+        void invoke("claim_loot", { dropId })
+          .then(() => {
+            playChime("loot", soundEnabled, soundVolume);
+          })
+          .catch((err) => {
+            console.error("Failed to claim loot:", err);
+          });
+      },
     },
   );
+
+  renderer.updateVisualSettings({
+    spriteScale: bootstrap.settings.taskbar.sprite_scale,
+    rpgActive: bootstrap.settings.rpg.rpg_active,
+    showHealthBars: bootstrap.settings.rpg.show_health_bars,
+    showDamageNumbers: bootstrap.settings.rpg.show_damage_numbers,
+  });
+
+  if (bootstrap.rpg_snapshot) {
+    renderer.applyRpgSnapshot(bootstrap.rpg_snapshot);
+  }
 
   await listen<OverlayVisibilityEvent>("overlay:visibility", (event) => {
     renderer?.setVisibility(event.payload.visible);
@@ -161,6 +197,44 @@ async function initOverlay(): Promise<void> {
     if (notificationStore.expire(event.payload.card_id)) {
       renderActiveNotification(false);
     }
+  });
+
+  await listen<RpgSnapshot>("rpg:snapshot", (event) => {
+    renderer?.applyRpgSnapshot(event.payload);
+    playCombatChimes(event.payload.events);
+  });
+
+  await listen<RpgTickDiff>("rpg:tick", (event) => {
+    if (renderer?.applyRpgTick(event.payload)) {
+      playCombatChimes(event.payload.events);
+    }
+  });
+
+  await listen<CompanionAction>("companion:action", (event) => {
+    renderer?.applyCompanionAction(event.payload);
+  });
+
+  await listen<AppSettings>("settings:updated", (event) => {
+    const s = event.payload;
+    soundEnabled = s.general.sound_enabled;
+    soundVolume = s.general.volume;
+    renderer?.updateVisualSettings({
+      spriteScale: s.taskbar.sprite_scale,
+      rpgActive: s.rpg.rpg_active,
+      showHealthBars: s.rpg.show_health_bars,
+      showDamageNumbers: s.rpg.show_damage_numbers,
+    });
+  });
+
+  await listen<PetAssetMeta>("pet:active_changed", (event) => {
+    const nextPet = event.payload;
+    void loadImage(nextPet.sprite_url)
+      .then((img) => {
+        renderer?.updatePetMeta(nextPet, img);
+      })
+      .catch((err) => {
+        console.error("Failed to load switched Pet Pack spritesheet:", err);
+      });
   });
 
   if (bootstrap.active_notification) {

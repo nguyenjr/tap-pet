@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::db::actor::DbActorHandle;
+use crate::db::queries::DiscoveredPet;
 use crate::ipc::protocol::PetPackEntry;
 use crate::ipc::types::{NotificationCard, PetAssetMeta};
 use crate::notifications::action_center::{
@@ -19,6 +20,9 @@ use crate::platform::geometry::{
 };
 use crate::platform::raw_input::RawInputHandle;
 use crate::settings::AppSettings;
+use crate::sim::companion::CompanionEngine;
+use crate::sim::rpg::RpgEngine;
+use crate::traits::SplitMix64Rng;
 
 #[derive(Debug, Clone, Default)]
 pub struct OverlayRuntimeState {
@@ -99,6 +103,28 @@ impl NotificationRuntime {
             wake: Notify::new(),
         }
     }
+
+    pub fn action_center_capability(&self) -> ActionCenterStatus {
+        self.action_center_capability
+    }
+}
+
+pub struct SimRuntime {
+    pub rpg: Mutex<Option<RpgEngine>>,
+    pub companion: Mutex<CompanionEngine>,
+    pub rng: Mutex<SplitMix64Rng>,
+    pub discovered_pets_cache: RwLock<Vec<DiscoveredPet>>,
+}
+
+impl SimRuntime {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rpg: Mutex::new(None),
+            companion: Mutex::new(CompanionEngine::new(0.5)),
+            rng: Mutex::new(SplitMix64Rng::seeded(seed)),
+            discovered_pets_cache: RwLock::new(Vec::new()),
+        }
+    }
 }
 
 pub struct AppState {
@@ -110,6 +136,7 @@ pub struct AppState {
     pub db: DbActorHandle,
     pub raw_input: RawInputHandle,
     pub notifications: NotificationRuntime,
+    pub sim: SimRuntime,
     pub shutdown: CancellationToken,
     pub pet_catalog: RwLock<Vec<PetPackEntry>>,
     pub active_pet_meta: RwLock<PetAssetMeta>,
@@ -140,6 +167,11 @@ impl AppState {
             is_available: true,
         };
 
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x5eed_cafe_1234_5678);
+
         Self {
             settings_tx,
             settings_path: init.settings_path,
@@ -149,6 +181,7 @@ impl AppState {
             db: init.db,
             raw_input: init.raw_input,
             notifications: NotificationRuntime::new(init.action_center_capability),
+            sim: SimRuntime::new(seed),
             shutdown: CancellationToken::new(),
             pet_catalog: RwLock::new(vec![default_pack]),
             active_pet_meta: RwLock::new(PetAssetMeta::default()),
