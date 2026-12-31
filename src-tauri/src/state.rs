@@ -13,6 +13,7 @@ use crate::ipc::types::PetAssetMeta;
 use crate::platform::geometry::{
     logical_hit_rects_to_physical, HitRect, OverlayPlacement, PhysicalHitRect,
 };
+use crate::platform::raw_input::RawInputHandle;
 use crate::settings::AppSettings;
 
 #[derive(Debug, Clone, Default)]
@@ -87,6 +88,7 @@ pub struct AppState {
     pub default_pet_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub db: DbActorHandle,
+    pub raw_input: RawInputHandle,
     pub shutdown: CancellationToken,
     pub pet_catalog: RwLock<Vec<PetPackEntry>>,
     pub active_pet_meta: RwLock<PetAssetMeta>,
@@ -95,37 +97,41 @@ pub struct AppState {
     pub _log_guard: Mutex<Option<WorkerGuard>>,
 }
 
+pub struct AppStateInit {
+    pub initial_settings: AppSettings,
+    pub settings_path: PathBuf,
+    pub settings_recovered: bool,
+    pub default_pet_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub db: DbActorHandle,
+    pub raw_input: RawInputHandle,
+    pub log_guard: Option<WorkerGuard>,
+}
+
 impl AppState {
-    pub fn new(
-        initial_settings: AppSettings,
-        settings_path: PathBuf,
-        settings_recovered: bool,
-        default_pet_dir: PathBuf,
-        logs_dir: PathBuf,
-        db: DbActorHandle,
-        log_guard: Option<WorkerGuard>,
-    ) -> Self {
-        let (settings_tx, _rx) = watch::channel(Arc::new(initial_settings));
+    pub fn new(init: AppStateInit) -> Self {
+        let (settings_tx, _rx) = watch::channel(Arc::new(init.initial_settings));
 
         let default_pack = PetPackEntry {
             slug: "default".to_string(),
-            root_dir: default_pet_dir.clone(),
+            root_dir: init.default_pet_dir.clone(),
             is_available: true,
         };
 
         Self {
             settings_tx,
-            settings_path,
-            settings_recovered,
-            default_pet_dir,
-            logs_dir,
-            db,
+            settings_path: init.settings_path,
+            settings_recovered: init.settings_recovered,
+            default_pet_dir: init.default_pet_dir,
+            logs_dir: init.logs_dir,
+            db: init.db,
+            raw_input: init.raw_input,
             shutdown: CancellationToken::new(),
             pet_catalog: RwLock::new(vec![default_pack]),
             active_pet_meta: RwLock::new(PetAssetMeta::default()),
             overlay: RwLock::new(OverlayRuntimeState::default()),
             tray_menu: RwLock::new(None),
-            _log_guard: Mutex::new(log_guard),
+            _log_guard: Mutex::new(init.log_guard),
         }
     }
 

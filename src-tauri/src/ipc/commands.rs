@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::db::queries::ActivityStats;
 use crate::ipc::types::BootstrapPayload;
 use crate::platform::geometry::HitRect;
 use crate::settings::{save_atomic, AppSettings, SettingsPatch};
@@ -75,6 +76,11 @@ pub fn apply_and_broadcast_settings_patch(
         sync_autostart_state(app, updated.general.launch_on_startup);
     }
 
+    state
+        .raw_input
+        .counters()
+        .sync_from_settings(&updated.input_tracking);
+
     let _ = state.settings_tx.send(Arc::new(updated.clone()));
     state.sync_tray_labels();
 
@@ -95,6 +101,17 @@ pub fn update_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>) {
     if let Ok(mut overlay) = state.overlay.write() {
         overlay.set_logical_hit_rects(rects);
     }
+}
+
+#[tauri::command]
+pub async fn get_activity_stats(
+    range_days: u32,
+    state: State<'_, AppState>,
+) -> Result<ActivityStats, String> {
+    state
+        .db
+        .get_activity_stats(range_days, now_unix_secs())
+        .await
 }
 
 #[tauri::command]
