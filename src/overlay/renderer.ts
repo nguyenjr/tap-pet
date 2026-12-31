@@ -1,5 +1,6 @@
 import type { HitRect, PetAssetMeta } from "../types/ipc.generated";
 import { computePetHitRect, hitRectsEqual } from "./hitRects";
+import { mergeOverlayHitRects } from "./notifications";
 import {
   advanceAnimationFrame,
   getSpriteSourceRect,
@@ -12,6 +13,11 @@ const REACTION_DURATION_MS = 1200;
 
 export interface OverlayRendererCallbacks {
   onHitRectsChanged: (rects: HitRect[]) => void;
+  onPetLayoutChanged?: (
+    petRect: HitRect,
+    canvasWidth: number,
+    canvasHeight: number,
+  ) => void;
 }
 
 export class OverlayRenderer {
@@ -32,6 +38,7 @@ export class OverlayRenderer {
   private startTimeMs = 0;
   private visible = true;
   private lastHitRects: HitRect[] = [];
+  private notificationHitRect: HitRect | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -63,6 +70,30 @@ export class OverlayRenderer {
   public setSpriteImage(image: HTMLImageElement): void {
     this.spriteImage = image;
     this.renderFrame(performance.now());
+  }
+
+  public setNotificationHitRect(rect: HitRect | null): void {
+    this.notificationHitRect = rect;
+    this.syncHitRects();
+  }
+
+  public getPetLayout(): {
+    petRect: HitRect;
+    canvasWidth: number;
+    canvasHeight: number;
+  } {
+    const canvasWidth = this.canvas.clientWidth || window.innerWidth;
+    const canvasHeight = this.canvas.clientHeight || window.innerHeight;
+    return {
+      petRect: this.currentPetHitRect(),
+      canvasWidth,
+      canvasHeight,
+    };
+  }
+
+  public triggerNotificationReaction(): void {
+    this.animationState = "waving";
+    this.reactionEndTimeMs = performance.now() + REACTION_DURATION_MS;
   }
 
   public setVisibility(visible: boolean): void {
@@ -166,7 +197,12 @@ export class OverlayRenderer {
   }
 
   private syncHitRects(): void {
-    const nextRects = [this.currentPetHitRect()];
+    const petRect = this.currentPetHitRect();
+    const logicalWidth = this.canvas.clientWidth || window.innerWidth;
+    const logicalHeight = this.canvas.clientHeight || window.innerHeight;
+    this.callbacks.onPetLayoutChanged?.(petRect, logicalWidth, logicalHeight);
+
+    const nextRects = mergeOverlayHitRects(petRect, this.notificationHitRect);
     if (!hitRectsEqual(this.lastHitRects, nextRects)) {
       this.lastHitRects = nextRects;
       this.callbacks.onHitRectsChanged(nextRects);

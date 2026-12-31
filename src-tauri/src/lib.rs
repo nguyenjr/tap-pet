@@ -2,6 +2,7 @@ pub mod assets;
 pub mod db;
 pub mod ipc;
 pub mod logging;
+pub mod notifications;
 pub mod platform;
 pub mod settings;
 pub mod state;
@@ -18,18 +19,27 @@ use tauri_plugin_autostart::MacosLauncher;
 use crate::assets::watcher::spawn_pet_watcher;
 use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
-    apply_and_broadcast_settings_patch, bootstrap_state, get_activity_stats, open_logs_folder,
-    sync_autostart_state, update_hit_rects, update_settings,
+    apply_and_broadcast_settings_patch, bootstrap_state, delete_reminder, dismiss_notification,
+    get_activity_stats, list_reminders, open_logs_folder, sync_autostart_state, update_hit_rects,
+    update_settings, upsert_reminder,
 };
-use crate::ipc::events::{emit_input_pulse, emit_notification_card, emit_overlay_visibility};
+use crate::ipc::events::{
+    emit_input_pulse, emit_notification_card, emit_notification_expire, emit_overlay_visibility,
+};
 use crate::ipc::protocol::handle_pet_asset_request;
 use crate::ipc::types::NotificationCard;
 use crate::logging::init_logging;
+use crate::notifications::action_center::{
+    ActionCenterStatus, NotificationBridge, WinRtActionCenterBridge,
+};
+use crate::notifications::reminders::{compute_next_after_fire, BuiltInReminderScheduler};
+use crate::notifications::{effective_idle_ms, should_log_notification, NotificationSource};
 use crate::platform::fullscreen::Win32FullscreenProbe;
 use crate::platform::geometry::{compute_overlay_placement, select_target_monitor};
 use crate::platform::hit_test::spawn_hit_test_poller;
 use crate::platform::raw_input::{
-    align_bucket_start, InputBucketPlanner, RawInputHandle, DEFAULT_BUCKET_INTERVAL_SECS,
+    align_bucket_start, InputBucketPlanner, RawInputHandle, Win32IdleProbe,
+    DEFAULT_BUCKET_INTERVAL_SECS,
 };
 use crate::platform::taskbar::{
     apply_overlay_ex_styles, position_overlay_window, Win32DisplayProbe,
@@ -43,6 +53,8 @@ use crate::traits::{DisplayProbe, FullscreenProbe};
 const DISPLAY_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const INPUT_PULSE_INTERVAL: Duration = Duration::from_millis(500);
 const INPUT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
+const NOTIFICATION_TICK_INTERVAL: Duration = Duration::from_millis(250);
+const REMINDER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 const TRAY_ID_TOGGLE_MODE: &str = "tray_toggle_mode";
 const TRAY_ID_TOGGLE_INPUT: &str = "tray_toggle_input";
@@ -54,6 +66,13 @@ fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -307,6 +326,194 @@ fn spawn_input_flusher(app: AppHandle) {
     });
 }
 
+fn spawn_notification_loop(app: AppHandle, action_center: WinRtActionCenterBridge) {
+    let state = app.state::<AppState>();
+    let shutdown = state.shutdown.clone();
+    let mut settings_rx = state.settings_tx.subscribe();
+    let initial_settings = state.current_settings();
+
+    tauri::async_runtime::spawn(async move {
+        let idle_probe = Win32IdleProbe;
+        let mut built_in =
+            BuiltInReminderScheduler::new(&initial_settings.notifications, now_unix_ms());
+        let mut card_seq: u64 = 1;
+
+        let mut tick_interval = tokio::time::interval(NOTIFICATION_TICK_INTERVAL);
+        tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut reminder_interval = tokio::time::interval(REMINDER_POLL_INTERVAL);
+        reminder_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            let poll_reminders_and_ac = {
+                let state = app.state::<AppState>();
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = tick_interval.tick() => false,
+                    _ = reminder_interval.tick() => true,
+                    _ = state.notifications.wake.notified() => false,
+                    changed = settings_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let next = settings_rx.borrow_and_update().clone();
+                        built_in.sync_settings(&next.notifications, now_unix_ms());
+                        false
+                    }
+                }
+            };
+
+            let state = app.state::<AppState>();
+            let settings = state.current_settings();
+            let now_ms = now_unix_ms();
+            let now_secs = now_ms / 1_000;
+
+            // 1. Built-in Reminders (in-memory hydration & break with sleep/wake clamping)
+            let fired_built_in = built_in.tick(now_ms);
+            if !fired_built_in.is_empty() {
+                if let Ok(mut queue) = state.notifications.queue.lock() {
+                    for kind in fired_built_in {
+                        card_seq += 1;
+                        queue.enqueue(
+                            NotificationCard {
+                                card_id: format!("builtin-{now_secs}-{card_seq}"),
+                                source: NotificationSource::Reminder,
+                                title: kind.title().to_string(),
+                                body: Some(kind.body().to_string()),
+                                app_name: None,
+                            },
+                            now_ms,
+                        );
+                    }
+                }
+            }
+
+            // 2. SQLite Custom Reminders & Action Center Mirrored Notifications (1 Hz)
+            if poll_reminders_and_ac {
+                match state.db.get_due_reminders(now_secs).await {
+                    Ok(due) => {
+                        for record in due {
+                            let next_fire = match compute_next_after_fire(&record, now_secs) {
+                                Ok(n) => n,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        reminder_id = record.id,
+                                        %err,
+                                        "Failed to compute next fire time for Custom Reminder; disabling"
+                                    );
+                                    None
+                                }
+                            };
+                            if let Err(err) = state
+                                .db
+                                .mark_reminder_fired(record.id, now_secs, next_fire)
+                                .await
+                            {
+                                tracing::warn!(
+                                    reminder_id = record.id,
+                                    %err,
+                                    "Failed to mark Custom Reminder fired"
+                                );
+                            }
+                            if let Ok(mut queue) = state.notifications.queue.lock() {
+                                card_seq += 1;
+                                queue.enqueue(
+                                    NotificationCard {
+                                        card_id: format!("reminder-{}-{card_seq}", record.id),
+                                        source: NotificationSource::Reminder,
+                                        title: record.title,
+                                        body: record.body,
+                                        app_name: None,
+                                    },
+                                    now_ms,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "Failed to poll due Custom Reminders");
+                    }
+                }
+
+                if settings.notifications.action_center_mirroring
+                    && action_center.capability_status() == ActionCenterStatus::Available
+                {
+                    let toasts = action_center.poll_new_notifications();
+                    if !toasts.is_empty() {
+                        if let Ok(mut queue) = state.notifications.queue.lock() {
+                            for toast in toasts {
+                                card_seq += 1;
+                                queue.enqueue_mirrored(
+                                    NotificationCard {
+                                        card_id: format!("ac-{}-{card_seq}", toast.os_id),
+                                        source: NotificationSource::ActionCenter,
+                                        title: toast.title,
+                                        body: toast.body,
+                                        app_name: toast.app_name,
+                                    },
+                                    toast.app_aumid.as_deref(),
+                                    &settings.notifications.ignored_apps,
+                                    now_ms,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Advance priority FIFO queue with uniform 3s typing-pause / 60s deferral cap
+            let idle_ms = effective_idle_ms(
+                now_ms,
+                settings.input_tracking.enabled,
+                state.raw_input.counters().last_input_ms(),
+                &idle_probe,
+            );
+            let tick_events = state
+                .notifications
+                .queue
+                .lock()
+                .map(|mut queue| {
+                    queue.tick(
+                        now_ms,
+                        idle_ms,
+                        settings.notifications.respect_typing_pause,
+                        settings.notifications.card_duration_secs,
+                    )
+                })
+                .unwrap_or_default();
+
+            if let Some(expired_id) = tick_events.expired {
+                emit_notification_expire(&app, expired_id);
+            }
+
+            if let Some(shown_card) = tick_events.shown {
+                emit_notification_card(&app, shown_card.clone());
+
+                if should_log_notification(
+                    shown_card.source,
+                    settings.notifications.log_mirrored_notifications,
+                ) {
+                    if let Err(err) = state
+                        .db
+                        .log_notification_and_prune(
+                            shown_card.source.as_db_str().to_string(),
+                            shown_card.app_name,
+                            shown_card.title,
+                            shown_card.body,
+                            now_secs,
+                            settings.notifications.retention_days,
+                            settings.notifications.retention_max_rows,
+                        )
+                        .await
+                    {
+                        tracing::warn!(%err, "Failed to log notification history");
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn perform_ordered_shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         if !state.shutdown.is_cancelled() {
@@ -486,6 +693,10 @@ pub fn run() {
             bootstrap_state,
             update_settings,
             update_hit_rects,
+            dismiss_notification,
+            upsert_reminder,
+            delete_reminder,
+            list_reminders,
             get_activity_stats,
             open_logs_folder,
         ])
@@ -518,6 +729,8 @@ pub fn run() {
                 }
             };
             let default_pet_dir = resolve_default_pet_dir(app.handle());
+            let action_center_bridge = WinRtActionCenterBridge::probe_startup();
+            let action_center_capability = action_center_bridge.capability_status();
 
             sync_autostart_state(app.handle(), load_outcome.settings.general.launch_on_startup);
 
@@ -529,6 +742,7 @@ pub fn run() {
                 logs_dir,
                 db,
                 raw_input,
+                action_center_capability,
                 log_guard,
             }));
 
@@ -558,22 +772,26 @@ pub fn run() {
 
             spawn_pet_watcher(app.handle().clone());
             spawn_input_flusher(app.handle().clone());
+            spawn_notification_loop(app.handle().clone(), action_center_bridge);
 
             if load_outcome.recovered_from_corrupt {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(800)).await;
-                    emit_notification_card(
-                        &app_handle,
+                    let state = app_handle.state::<AppState>();
+                    let now_ms = now_unix_ms();
+                    state.enqueue_notification(
                         NotificationCard {
-                            card_id: format!("settings-recovered-{}", now_unix_secs()),
-                            source: "system".to_string(),
+                            card_id: format!("settings-recovered-{}", now_ms / 1_000),
+                            source: NotificationSource::System,
                             title: "Settings Reset to Defaults".to_string(),
                             body: Some(
                                 "Corrupt settings.json was backed up and replaced with defaults."
                                     .to_string(),
                             ),
+                            app_name: None,
                         },
+                        now_ms,
                     );
                 });
             }

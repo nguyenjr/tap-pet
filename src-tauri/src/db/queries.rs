@@ -4,6 +4,8 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::notifications::reminders::{ReminderInput, ReminderRecord, ScheduleType};
+
 /// Indexed Pet Pack row persisted in `discovered_pets`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct DiscoveredPet {
@@ -442,6 +444,267 @@ pub fn get_activity_stats(
     })
 }
 
+/// Persisted row in `notification_log`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct NotificationLogEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub source: String,
+    pub app_name: Option<String>,
+    pub title: String,
+    pub body: Option<String>,
+    #[ts(type = "number")]
+    pub shown_at: i64,
+}
+
+fn map_reminder_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReminderRecord> {
+    let raw_type: String = row.get(3)?;
+    let schedule_type = ScheduleType::from_db_str(&raw_type).unwrap_or(ScheduleType::Once);
+    Ok(ReminderRecord {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        body: row.get(2)?,
+        schedule_type,
+        schedule_expr: row.get(4)?,
+        timezone: row.get(5)?,
+        next_fire_at: row.get(6)?,
+        interval_secs: row.get(7)?,
+        is_enabled: row.get::<_, i64>(8)? != 0,
+        last_fired_at: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+/// Inserts a new Custom Reminder or updates an existing one by `id`.
+pub fn upsert_reminder(
+    conn: &Connection,
+    input: &ReminderInput,
+    next_fire_at: i64,
+    now_secs: i64,
+) -> rusqlite::Result<ReminderRecord> {
+    let id = if let Some(existing_id) = input.id {
+        let updated = conn.execute(
+            r#"
+            UPDATE reminders
+            SET title = ?1,
+                body = ?2,
+                schedule_type = ?3,
+                schedule_expr = ?4,
+                timezone = ?5,
+                next_fire_at = ?6,
+                interval_secs = ?7,
+                is_enabled = ?8
+            WHERE id = ?9
+            "#,
+            params![
+                input.title.trim(),
+                input.body.as_deref(),
+                input.schedule_type.as_db_str(),
+                input.schedule_expr.as_deref(),
+                input.timezone.as_deref(),
+                next_fire_at,
+                input.interval_secs,
+                if input.is_enabled { 1i64 } else { 0i64 },
+                existing_id,
+            ],
+        )?;
+        if updated > 0 {
+            existing_id
+        } else {
+            conn.execute(
+                r#"
+                INSERT INTO reminders (
+                    title, body, schedule_type, schedule_expr, timezone,
+                    next_fire_at, interval_secs, is_enabled, last_fired_at, created_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
+                "#,
+                params![
+                    input.title.trim(),
+                    input.body.as_deref(),
+                    input.schedule_type.as_db_str(),
+                    input.schedule_expr.as_deref(),
+                    input.timezone.as_deref(),
+                    next_fire_at,
+                    input.interval_secs,
+                    if input.is_enabled { 1i64 } else { 0i64 },
+                    now_secs,
+                ],
+            )?;
+            conn.last_insert_rowid()
+        }
+    } else {
+        conn.execute(
+            r#"
+            INSERT INTO reminders (
+                title, body, schedule_type, schedule_expr, timezone,
+                next_fire_at, interval_secs, is_enabled, last_fired_at, created_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
+            "#,
+            params![
+                input.title.trim(),
+                input.body.as_deref(),
+                input.schedule_type.as_db_str(),
+                input.schedule_expr.as_deref(),
+                input.timezone.as_deref(),
+                next_fire_at,
+                input.interval_secs,
+                if input.is_enabled { 1i64 } else { 0i64 },
+                now_secs,
+            ],
+        )?;
+        conn.last_insert_rowid()
+    };
+
+    conn.query_row(
+        r#"
+        SELECT id, title, body, schedule_type, schedule_expr, timezone,
+               next_fire_at, interval_secs, is_enabled, last_fired_at, created_at
+        FROM reminders
+        WHERE id = ?1
+        "#,
+        [id],
+        map_reminder_row,
+    )
+}
+
+/// Deletes a Custom Reminder by `id`. Returns `true` if a row was deleted.
+pub fn delete_reminder(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    let rows = conn.execute("DELETE FROM reminders WHERE id = ?1", [id])?;
+    Ok(rows > 0)
+}
+
+/// Lists all persisted Custom Reminders ordered by next fire time.
+pub fn list_reminders(conn: &Connection) -> rusqlite::Result<Vec<ReminderRecord>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT id, title, body, schedule_type, schedule_expr, timezone,
+               next_fire_at, interval_secs, is_enabled, last_fired_at, created_at
+        FROM reminders
+        ORDER BY is_enabled DESC, next_fire_at ASC, id ASC
+        "#,
+    )?;
+    let rows = stmt.query_map([], map_reminder_row)?;
+    rows.collect()
+}
+
+/// Returns enabled Custom Reminders whose `next_fire_at <= now_secs`.
+pub fn get_due_reminders(
+    conn: &Connection,
+    now_secs: i64,
+) -> rusqlite::Result<Vec<ReminderRecord>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT id, title, body, schedule_type, schedule_expr, timezone,
+               next_fire_at, interval_secs, is_enabled, last_fired_at, created_at
+        FROM reminders
+        WHERE is_enabled = 1 AND next_fire_at <= ?1
+        ORDER BY next_fire_at ASC, id ASC
+        "#,
+    )?;
+    let rows = stmt.query_map([now_secs], map_reminder_row)?;
+    rows.collect()
+}
+
+/// Updates a Custom Reminder after firing.
+/// When `next_fire_at` is `None` (e.g., `Once`), the reminder is disabled (`is_enabled = 0`).
+pub fn mark_reminder_fired(
+    conn: &Connection,
+    id: i64,
+    fired_at: i64,
+    next_fire_at: Option<i64>,
+) -> rusqlite::Result<()> {
+    match next_fire_at {
+        Some(next_ts) => {
+            conn.execute(
+                "UPDATE reminders SET last_fired_at = ?1, next_fire_at = ?2 WHERE id = ?3",
+                params![fired_at, next_ts, id],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "UPDATE reminders SET last_fired_at = ?1, is_enabled = 0 WHERE id = ?2",
+                params![fired_at, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Inserts a row into `notification_log` and enforces rolling retention pruning
+/// by age (`retention_days`) and maximum row count (`retention_max_rows`).
+#[allow(clippy::too_many_arguments)]
+pub fn insert_notification_log_and_prune(
+    conn: &mut Connection,
+    source: &str,
+    app_name: Option<&str>,
+    title: &str,
+    body: Option<&str>,
+    shown_at: i64,
+    retention_days: u32,
+    retention_max_rows: u32,
+) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+
+    tx.execute(
+        r#"
+        INSERT INTO notification_log (source, app_name, title, body, shown_at)
+        VALUES (?1, ?2, ?3, ?4, ?5)
+        "#,
+        params![source, app_name, title, body, shown_at],
+    )?;
+    let inserted_id = tx.last_insert_rowid();
+
+    let age_cutoff = shown_at - i64::from(retention_days.max(1)) * 86_400;
+    tx.execute(
+        "DELETE FROM notification_log WHERE shown_at < ?1",
+        [age_cutoff],
+    )?;
+
+    let max_rows = i64::from(retention_max_rows.max(1));
+    tx.execute(
+        r#"
+        DELETE FROM notification_log
+        WHERE id NOT IN (
+            SELECT id FROM notification_log
+            ORDER BY shown_at DESC, id DESC
+            LIMIT ?1
+        )
+        "#,
+        [max_rows],
+    )?;
+
+    tx.commit()?;
+    Ok(inserted_id)
+}
+
+/// Lists recent `notification_log` rows ordered newest first.
+pub fn list_notification_log(
+    conn: &Connection,
+    limit: u32,
+) -> rusqlite::Result<Vec<NotificationLogEntry>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT id, source, app_name, title, body, shown_at
+        FROM notification_log
+        ORDER BY shown_at DESC, id DESC
+        LIMIT ?1
+        "#,
+    )?;
+    let rows = stmt.query_map([i64::from(limit.max(1))], |row| {
+        Ok(NotificationLogEntry {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            app_name: row.get(2)?,
+            title: row.get(3)?,
+            body: row.get(4)?,
+            shown_at: row.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,5 +879,139 @@ mod tests {
                 clicks: 0,
             }
         );
+    }
+
+    #[test]
+    fn reminders_crud_and_due_firing_lifecycle() {
+        let conn = open_in_memory_connection().unwrap();
+        let now = 1_780_000_000i64;
+
+        let created = upsert_reminder(
+            &conn,
+            &ReminderInput {
+                id: None,
+                title: "Stretch".to_string(),
+                body: Some("Walk around for 2 mins".to_string()),
+                schedule_type: ScheduleType::Interval,
+                schedule_expr: None,
+                timezone: None,
+                next_fire_at: None,
+                interval_secs: Some(1_800),
+                is_enabled: true,
+            },
+            now + 1_800,
+            now,
+        )
+        .unwrap();
+        assert_eq!(created.title, "Stretch");
+        assert!(created.is_enabled);
+        assert_eq!(created.next_fire_at, now + 1_800);
+
+        // Update existing reminder
+        let updated = upsert_reminder(
+            &conn,
+            &ReminderInput {
+                id: Some(created.id),
+                title: "Stand & Stretch".to_string(),
+                body: None,
+                schedule_type: ScheduleType::Once,
+                schedule_expr: None,
+                timezone: None,
+                next_fire_at: Some(now + 60),
+                interval_secs: None,
+                is_enabled: true,
+            },
+            now + 60,
+            now + 10,
+        )
+        .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.title, "Stand & Stretch");
+        assert_eq!(updated.schedule_type, ScheduleType::Once);
+
+        // Due query at now + 59 returns empty, at now + 60 returns it
+        assert!(get_due_reminders(&conn, now + 59).unwrap().is_empty());
+        let due = get_due_reminders(&conn, now + 60).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, created.id);
+
+        // Mark once reminder fired -> disables it
+        mark_reminder_fired(&conn, created.id, now + 60, None).unwrap();
+        assert!(get_due_reminders(&conn, now + 120).unwrap().is_empty());
+        let all = list_reminders(&conn).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].is_enabled);
+        assert_eq!(all[0].last_fired_at, Some(now + 60));
+
+        // Delete reminder
+        assert!(delete_reminder(&conn, created.id).unwrap());
+        assert!(!delete_reminder(&conn, created.id).unwrap());
+        assert!(list_reminders(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notification_log_enforces_7_day_and_500_row_rolling_pruning() {
+        let mut conn = open_in_memory_connection().unwrap();
+        let now = 1_780_000_000i64;
+
+        // Insert an 8-day-old row and a 3-day-old row
+        insert_notification_log_and_prune(
+            &mut conn,
+            "reminder",
+            None,
+            "Old Reminder",
+            None,
+            now - 8 * 86_400,
+            7,
+            500,
+        )
+        .unwrap();
+        insert_notification_log_and_prune(
+            &mut conn,
+            "reminder",
+            None,
+            "Recent Reminder",
+            None,
+            now - 3 * 86_400,
+            7,
+            500,
+        )
+        .unwrap();
+
+        // Inserting a row at `now` prunes the 8-day-old row but keeps the 3-day-old row
+        insert_notification_log_and_prune(
+            &mut conn,
+            "reminder",
+            None,
+            "Current Reminder",
+            None,
+            now,
+            7,
+            500,
+        )
+        .unwrap();
+        let entries = list_notification_log(&conn, 500).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "Current Reminder");
+        assert_eq!(entries[1].title, "Recent Reminder");
+
+        // Now insert 505 more recent rows -> table must be capped at 500 newest rows
+        for i in 1..=505i64 {
+            insert_notification_log_and_prune(
+                &mut conn,
+                "reminder",
+                None,
+                &format!("Bulk {i}"),
+                None,
+                now + i,
+                7,
+                500,
+            )
+            .unwrap();
+        }
+        let capped = list_notification_log(&conn, 600).unwrap();
+        assert_eq!(capped.len(), 500);
+        assert_eq!(capped[0].title, "Bulk 505");
+        assert_eq!(capped[499].title, "Bulk 6");
     }
 }

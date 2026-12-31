@@ -2,8 +2,9 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::queries::DiscoveredPet;
 use crate::ipc::types::{
-    InputPulseEvent, NotificationCard, OverlayVisibilityEvent, INPUT_PULSE_EVENT,
-    NOTIFICATION_SHOW_EVENT, OVERLAY_VISIBILITY_EVENT, PETS_CATALOG_UPDATED_EVENT,
+    InputPulseEvent, NotificationCard, NotificationExpireEvent, OverlayVisibilityEvent,
+    INPUT_PULSE_EVENT, NOTIFICATION_EXPIRE_EVENT, NOTIFICATION_SHOW_EVENT,
+    OVERLAY_VISIBILITY_EVENT, PETS_CATALOG_UPDATED_EVENT,
 };
 
 pub fn emit_overlay_visibility(app: &AppHandle, visible: bool, reason: impl Into<String>) {
@@ -25,6 +26,15 @@ pub fn emit_pets_catalog_updated(app: &AppHandle, pets: Vec<DiscoveredPet>) {
 pub fn emit_notification_card(app: &AppHandle, card: NotificationCard) {
     if let Err(err) = app.emit(NOTIFICATION_SHOW_EVENT, card) {
         tracing::warn!(%err, "Failed to emit notification:show event");
+    }
+}
+
+pub fn emit_notification_expire(app: &AppHandle, card_id: impl Into<String>) {
+    let payload = NotificationExpireEvent {
+        card_id: card_id.into(),
+    };
+    if let Err(err) = app.emit(NOTIFICATION_EXPIRE_EVENT, payload) {
+        tracing::warn!(%err, "Failed to emit notification:expire event");
     }
 }
 

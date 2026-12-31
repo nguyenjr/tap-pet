@@ -8,9 +8,10 @@ use tokio::sync::mpsc;
 
 use crate::assets::parser::scan_pet_pack_roots;
 use crate::db::queries::DiscoveredPet;
-use crate::ipc::events::{emit_notification_card, emit_pets_catalog_updated};
+use crate::ipc::events::emit_pets_catalog_updated;
 use crate::ipc::protocol::PetPackEntry;
 use crate::ipc::types::{NotificationCard, PetAssetMeta};
+use crate::notifications::NotificationSource;
 use crate::settings::save_atomic;
 use crate::state::AppState;
 
@@ -120,16 +121,17 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         }
         let _ = state.settings_tx.send(std::sync::Arc::new(updated));
 
-        emit_notification_card(
-            app,
+        state.enqueue_notification(
             NotificationCard {
                 card_id: format!("pet-fallback-{now_secs}"),
-                source: "system".to_string(),
+                source: NotificationSource::System,
                 title: "Pet Pack Unavailable".to_string(),
                 body: Some(format!(
                     "'{previous_slug}' could not be found on disk. Switched to Default Pet; your progress is preserved."
                 )),
+                app_name: None,
             },
+            now_secs * 1_000,
         );
     }
 

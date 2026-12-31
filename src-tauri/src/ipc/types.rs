@@ -2,13 +2,18 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::db::queries::{
-    ActivityStats, DailyActivityPoint, DiscoveredPet, HourlyActivityPoint, PetState, RpgProfile,
+    ActivityStats, DailyActivityPoint, DiscoveredPet, HourlyActivityPoint, NotificationLogEntry,
+    PetState, RpgProfile,
 };
+use crate::notifications::action_center::ActionCenterStatus;
+use crate::notifications::reminders::{ReminderInput, ReminderRecord, ScheduleType};
+use crate::notifications::NotificationSource;
 use crate::settings::AppSettings;
 
 pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay:visibility";
 pub const PETS_CATALOG_UPDATED_EVENT: &str = "pets:catalog_updated";
 pub const NOTIFICATION_SHOW_EVENT: &str = "notification:show";
+pub const NOTIFICATION_EXPIRE_EVENT: &str = "notification:expire";
 pub const INPUT_PULSE_EVENT: &str = "input:pulse";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -26,9 +31,15 @@ pub struct OverlayVisibilityEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct NotificationCard {
     pub card_id: String,
-    pub source: String,
+    pub source: NotificationSource,
     pub title: String,
     pub body: Option<String>,
+    pub app_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct NotificationExpireEvent {
+    pub card_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -65,6 +76,8 @@ pub struct BootstrapPayload {
     pub active_pet: PetAssetMeta,
     pub active_pet_state: PetState,
     pub rpg_profile: RpgProfile,
+    pub active_notification: Option<NotificationCard>,
+    pub action_center_status: ActionCenterStatus,
     pub action_center_available: bool,
     pub settings_recovered: bool,
 }
@@ -101,7 +114,14 @@ pub fn render_typescript_bindings() -> String {
         SettingsPatch::decl(),
         HitRect::decl(),
         OverlayVisibilityEvent::decl(),
+        NotificationSource::decl(),
         NotificationCard::decl(),
+        NotificationExpireEvent::decl(),
+        ActionCenterStatus::decl(),
+        ScheduleType::decl(),
+        ReminderInput::decl(),
+        ReminderRecord::decl(),
+        NotificationLogEntry::decl(),
         InputPulseEvent::decl(),
         PetAssetMeta::decl(),
         DiscoveredPet::decl(),
