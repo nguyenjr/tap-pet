@@ -1,27 +1,56 @@
+pub mod assets;
+pub mod db;
 pub mod ipc;
+pub mod logging;
 pub mod platform;
 pub mod settings;
 pub mod state;
 pub mod traits;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindow};
+use tauri::menu::{MenuBuilder, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_autostart::MacosLauncher;
 
-use crate::ipc::commands::{get_overlay_bootstrap, update_hit_rects};
-use crate::ipc::events::emit_overlay_visibility;
+use crate::assets::watcher::spawn_pet_watcher;
+use crate::db::actor::DbActorHandle;
+use crate::ipc::commands::{
+    apply_and_broadcast_settings_patch, bootstrap_state, open_logs_folder, sync_autostart_state,
+    update_hit_rects, update_settings,
+};
+use crate::ipc::events::{emit_notification_card, emit_overlay_visibility};
 use crate::ipc::protocol::handle_pet_asset_request;
+use crate::ipc::types::NotificationCard;
+use crate::logging::init_logging;
 use crate::platform::fullscreen::Win32FullscreenProbe;
 use crate::platform::geometry::{compute_overlay_placement, select_target_monitor};
 use crate::platform::hit_test::spawn_hit_test_poller;
 use crate::platform::taskbar::{
     apply_overlay_ex_styles, position_overlay_window, Win32DisplayProbe,
 };
-use crate::state::AppState;
+use crate::settings::{
+    load_or_recover, InputTrackingSettingsPatch, RpgSettingsPatch, SettingsPatch,
+};
+use crate::state::{AppState, TrayMenuItems};
 use crate::traits::{DisplayProbe, FullscreenProbe};
 
 const DISPLAY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+const TRAY_ID_TOGGLE_MODE: &str = "tray_toggle_mode";
+const TRAY_ID_TOGGLE_INPUT: &str = "tray_toggle_input";
+const TRAY_ID_TOGGLE_OVERLAY: &str = "tray_toggle_overlay";
+const TRAY_ID_OPEN_SETTINGS: &str = "tray_open_settings";
+const TRAY_ID_QUIT: &str = "tray_quit";
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 fn resolve_default_pet_dir(app: &AppHandle) -> PathBuf {
     if let Ok(res_dir) = app.path().resource_dir() {
@@ -50,6 +79,33 @@ fn window_hwnd_raw(_window: &WebviewWindow) -> Option<isize> {
     None
 }
 
+/// Opens the lazy-created Settings & Stats window, or focuses it if already open.
+pub fn open_or_focus_settings_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+
+    match WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+        .title("Tap Pet — Settings & Stats")
+        .inner_size(900.0, 650.0)
+        .min_inner_size(720.0, 520.0)
+        .center()
+        .resizable(true)
+        .build()
+    {
+        Ok(window) => {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        Err(err) => {
+            tracing::error!(%err, "Failed to create lazy Settings & Stats window");
+        }
+    }
+}
+
 fn sync_overlay_placement_and_visibility(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -58,7 +114,14 @@ fn sync_overlay_placement_and_visibility(
     fullscreen_probe: &dyn FullscreenProbe,
     initial_setup: bool,
 ) {
-    let settings = app.state::<AppState>().current_settings();
+    let state = app.state::<AppState>();
+    let settings = state.current_settings();
+    let user_hidden = state
+        .overlay
+        .read()
+        .map(|o| o.user_hidden)
+        .unwrap_or(false);
+
     let monitors = display_probe.monitors();
     let Some(monitor) = select_target_monitor(&monitors, settings.taskbar.monitor_id.as_deref())
     else {
@@ -68,7 +131,10 @@ fn sync_overlay_placement_and_visibility(
     let taskbar = display_probe.taskbar_state(monitor);
     let mut placement = compute_overlay_placement(monitor, &taskbar, &settings.taskbar);
 
-    if placement.visible
+    if user_hidden {
+        placement.visible = false;
+        placement.hide_reason = Some("tray_hidden".to_string());
+    } else if placement.visible
         && settings.general.hide_during_fullscreen
         && fullscreen_probe.is_fullscreen_on_monitor(monitor)
     {
@@ -77,7 +143,6 @@ fn sync_overlay_placement_and_visibility(
     }
 
     let (geometry_changed, visibility_changed, next_visible, next_reason) = {
-        let state = app.state::<AppState>();
         let Ok(mut overlay) = state.overlay.write() else {
             return;
         };
@@ -156,9 +221,157 @@ fn spawn_display_and_visibility_loop(app: AppHandle, overlay_hwnd: isize) {
     });
 }
 
+fn perform_ordered_shutdown(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if !state.shutdown.is_cancelled() {
+            tracing::info!("Initiating ordered Tap Pet shutdown");
+            state.shutdown.cancel();
+            state.db.shutdown_blocking();
+        }
+    }
+}
+
+fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let state = app.state::<AppState>();
+    let settings = state.current_settings();
+
+    let mode_label = if settings.rpg.rpg_active {
+        "Switch to Companion Mode"
+    } else {
+        "Switch to Idle RPG Mode"
+    };
+    let input_label = if settings.input_tracking.enabled {
+        "Pause Input Tracking"
+    } else {
+        "Resume Input Tracking"
+    };
+
+    let toggle_mode = MenuItem::with_id(app, TRAY_ID_TOGGLE_MODE, mode_label, true, None::<&str>)?;
+    let toggle_input =
+        MenuItem::with_id(app, TRAY_ID_TOGGLE_INPUT, input_label, true, None::<&str>)?;
+    let toggle_overlay =
+        MenuItem::with_id(app, TRAY_ID_TOGGLE_OVERLAY, "Hide Overlay", true, None::<&str>)?;
+    let open_settings = MenuItem::with_id(
+        app,
+        TRAY_ID_OPEN_SETTINGS,
+        "Settings & Stats…",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, TRAY_ID_QUIT, "Quit", true, None::<&str>)?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&toggle_mode)
+        .item(&toggle_input)
+        .item(&toggle_overlay)
+        .separator()
+        .item(&open_settings)
+        .separator()
+        .item(&quit)
+        .build()?;
+
+    if let Ok(mut guard) = state.tray_menu.write() {
+        *guard = Some(TrayMenuItems {
+            toggle_mode,
+            toggle_input,
+            toggle_overlay,
+        });
+    }
+
+    let mut tray_builder = TrayIconBuilder::with_id("tap-pet-tray")
+        .menu(&menu)
+        .tooltip("Tap Pet")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            TRAY_ID_TOGGLE_MODE => {
+                let state = app.state::<AppState>();
+                let next = !state.current_settings().rpg.rpg_active;
+                let patch = SettingsPatch {
+                    rpg: Some(RpgSettingsPatch {
+                        rpg_active: Some(next),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                if let Err(err) = apply_and_broadcast_settings_patch(app, &state, patch) {
+                    tracing::error!(%err, "Failed to toggle Companion / Idle RPG Mode");
+                }
+            }
+            TRAY_ID_TOGGLE_INPUT => {
+                let state = app.state::<AppState>();
+                let next = !state.current_settings().input_tracking.enabled;
+                let patch = SettingsPatch {
+                    input_tracking: Some(InputTrackingSettingsPatch {
+                        enabled: Some(next),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                if let Err(err) = apply_and_broadcast_settings_patch(app, &state, patch) {
+                    tracing::error!(%err, "Failed to toggle Input Tracking");
+                }
+            }
+            TRAY_ID_TOGGLE_OVERLAY => {
+                let state = app.state::<AppState>();
+                if let Ok(mut overlay) = state.overlay.write() {
+                    overlay.user_hidden = !overlay.user_hidden;
+                }
+                state.sync_tray_labels();
+
+                if let Some(window) = app.get_webview_window("overlay") {
+                    if let Some(hwnd_raw) = window_hwnd_raw(&window) {
+                        let display_probe = Win32DisplayProbe;
+                        let fullscreen_probe = Win32FullscreenProbe::new(hwnd_raw);
+                        sync_overlay_placement_and_visibility(
+                            app,
+                            &window,
+                            hwnd_raw,
+                            &display_probe,
+                            &fullscreen_probe,
+                            false,
+                        );
+                    }
+                }
+            }
+            TRAY_ID_OPEN_SETTINGS => {
+                open_or_focus_settings_window(app);
+            }
+            TRAY_ID_QUIT => {
+                perform_ordered_shutdown(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                open_or_focus_settings_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+
+    tray_builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tracing::info!("Second instance detected; focusing Settings & Stats window");
+            open_or_focus_settings_window(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .register_uri_scheme_protocol("pet-asset", |ctx, request| {
             let app_handle = ctx.app_handle();
             let catalog = app_handle
@@ -168,12 +381,47 @@ pub fn run() {
             handle_pet_asset_request(&catalog, request)
         })
         .invoke_handler(tauri::generate_handler![
-            get_overlay_bootstrap,
+            bootstrap_state,
+            update_settings,
             update_hit_rects,
+            open_logs_folder,
         ])
         .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|e| format!("failed to resolve app_local_data_dir: {e}"))?;
+            let logs_dir = data_dir.join("logs");
+            let settings_path = data_dir.join("settings.json");
+            let db_path = data_dir.join("tappet.db");
+
+            let log_guard = match init_logging(&logs_dir) {
+                Ok(g) => Some(g),
+                Err(err) => {
+                    eprintln!("Warning: failed to initialize file logging: {err}");
+                    None
+                }
+            };
+
+            tracing::info!("Starting Tap Pet");
+
+            let load_outcome = load_or_recover(&settings_path, now_unix_secs())?;
+            let db = DbActorHandle::spawn_file(db_path)?;
             let default_pet_dir = resolve_default_pet_dir(app.handle());
-            app.manage(AppState::new(default_pet_dir));
+
+            sync_autostart_state(app.handle(), load_outcome.settings.general.launch_on_startup);
+
+            app.manage(AppState::new(
+                load_outcome.settings,
+                settings_path,
+                load_outcome.recovered_from_corrupt,
+                default_pet_dir,
+                logs_dir,
+                db,
+                log_guard,
+            ));
+
+            setup_system_tray(app.handle())?;
 
             if let Some(overlay_window) = app.get_webview_window("overlay") {
                 if let Some(hwnd_raw) = window_hwnd_raw(&overlay_window) {
@@ -197,6 +445,27 @@ pub fn run() {
                 }
             }
 
+            spawn_pet_watcher(app.handle().clone());
+
+            if load_outcome.recovered_from_corrupt {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    emit_notification_card(
+                        &app_handle,
+                        NotificationCard {
+                            card_id: format!("settings-recovered-{}", now_unix_secs()),
+                            source: "system".to_string(),
+                            title: "Settings Reset to Defaults".to_string(),
+                            body: Some(
+                                "Corrupt settings.json was backed up and replaced with defaults."
+                                    .to_string(),
+                            ),
+                        },
+                    );
+                });
+            }
+
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -204,9 +473,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
-            if let Some(state) = app_handle.try_state::<AppState>() {
-                state.shutdown.cancel();
-            }
+            perform_ordered_shutdown(app_handle);
         }
     });
 }

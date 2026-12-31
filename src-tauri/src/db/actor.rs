@@ -1,0 +1,290 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use rusqlite::Connection;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::db::queries::{
+    checkpoint_wal_truncate, get_or_create_pet_state, get_rpg_profile, list_discovered_pets,
+    save_pet_state, sync_discovered_pets, DiscoveredPet, PetState, RpgProfile,
+};
+use crate::db::{open_file_connection, open_in_memory_connection};
+
+const DB_CHANNEL_CAPACITY: usize = 128;
+
+pub enum DbCommand {
+    SyncDiscoveredPets {
+        packs: Vec<DiscoveredPet>,
+        now_secs: i64,
+        reply: oneshot::Sender<Result<Vec<DiscoveredPet>, String>>,
+    },
+    ListDiscoveredPets {
+        reply: oneshot::Sender<Result<Vec<DiscoveredPet>, String>>,
+    },
+    GetOrCreatePetState {
+        pet_slug: String,
+        now_secs: i64,
+        reply: oneshot::Sender<Result<PetState, String>>,
+    },
+    SavePetState {
+        state: PetState,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    GetRpgProfile {
+        reply: oneshot::Sender<Result<RpgProfile, String>>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+}
+
+/// Cloneable handle to the single dedicated SQLite actor OS thread.
+#[derive(Clone)]
+pub struct DbActorHandle {
+    tx: mpsc::Sender<DbCommand>,
+    join_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+impl DbActorHandle {
+    pub fn spawn_file(path: PathBuf) -> Result<Self, String> {
+        Self::spawn_with_opener(move || open_file_connection(&path))
+    }
+
+    pub fn spawn_in_memory() -> Result<Self, String> {
+        Self::spawn_with_opener(open_in_memory_connection)
+    }
+
+    fn spawn_with_opener<F>(opener: F) -> Result<Self, String>
+    where
+        F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
+    {
+        let (tx, mut rx) = mpsc::channel::<DbCommand>(DB_CHANNEL_CAPACITY);
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+
+        let handle = thread::Builder::new()
+            .name("tappet-sqlite".to_string())
+            .spawn(move || {
+                let mut conn = match opener() {
+                    Ok(c) => {
+                        let _ = init_tx.send(Ok(()));
+                        c
+                    }
+                    Err(err) => {
+                        let _ = init_tx.send(Err(format!("failed to open SQLite DB: {err}")));
+                        return;
+                    }
+                };
+
+                while let Some(cmd) = rx.blocking_recv() {
+                    match cmd {
+                        DbCommand::SyncDiscoveredPets {
+                            packs,
+                            now_secs,
+                            reply,
+                        } => {
+                            let res = sync_discovered_pets(&mut conn, &packs, now_secs)
+                                .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::ListDiscoveredPets { reply } => {
+                            let res = list_discovered_pets(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::GetOrCreatePetState {
+                            pet_slug,
+                            now_secs,
+                            reply,
+                        } => {
+                            let res = get_or_create_pet_state(&conn, &pet_slug, now_secs)
+                                .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::SavePetState { state, reply } => {
+                            let res = save_pet_state(&conn, &state).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::GetRpgProfile { reply } => {
+                            let res = get_rpg_profile(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::Shutdown { reply } => {
+                            let res = checkpoint_wal_truncate(&conn)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("failed to spawn SQLite actor thread: {e}"))?;
+
+        init_rx
+            .recv()
+            .map_err(|e| format!("SQLite actor init channel closed: {e}"))??;
+
+        Ok(Self {
+            tx,
+            join_handle: Arc::new(Mutex::new(Some(handle))),
+        })
+    }
+
+    pub async fn sync_discovered_pets(
+        &self,
+        packs: Vec<DiscoveredPet>,
+        now_secs: i64,
+    ) -> Result<Vec<DiscoveredPet>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::SyncDiscoveredPets {
+                packs,
+                now_secs,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn list_discovered_pets(&self) -> Result<Vec<DiscoveredPet>, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListDiscoveredPets { reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn get_or_create_pet_state(
+        &self,
+        pet_slug: String,
+        now_secs: i64,
+    ) -> Result<PetState, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::GetOrCreatePetState {
+                pet_slug,
+                now_secs,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn save_pet_state(&self, state: PetState) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::SavePetState { state, reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn get_rpg_profile(&self) -> Result<RpgProfile, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::GetRpgProfile { reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    /// Sends `DbCommand::Shutdown`, waits for WAL truncation checkpoint, and joins the OS thread.
+    pub async fn shutdown(&self) -> Result<(), String> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(DbCommand::Shutdown { reply }).await;
+        let res = match rx.await {
+            Ok(inner) => inner,
+            Err(_) => Ok(()),
+        };
+        if let Ok(mut guard) = self.join_handle.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
+        res
+    }
+
+    /// Synchronous shutdown helper for Tauri `RunEvent::Exit` cleanup.
+    pub fn shutdown_blocking(&self) {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.blocking_send(DbCommand::Shutdown { reply });
+        let _ = rx.blocking_recv();
+        if let Ok(mut guard) = self.join_handle.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn actor_serves_reads_writes_and_checkpoints_wal_on_shutdown() {
+        let tmp = tempdir().unwrap();
+        let db_path = tmp.path().join("tappet.db");
+
+        let actor = DbActorHandle::spawn_file(db_path.clone()).unwrap();
+
+        let default_pack = DiscoveredPet {
+            slug: "default".to_string(),
+            display_name: "Tap Pet".to_string(),
+            source_path: "bundled://default".to_string(),
+            atlas_version: 1,
+            sprite_file: "spritesheet.png".to_string(),
+            kind: Some("companion".to_string()),
+            is_available: true,
+            is_unlocked: true,
+            use_as_enemy: true,
+            last_seen_at: 1_700_000_000,
+        };
+
+        let pets = actor
+            .sync_discovered_pets(vec![default_pack], 1_700_000_000)
+            .await
+            .unwrap();
+        assert_eq!(pets.len(), 1);
+
+        let mut pet_state = actor
+            .get_or_create_pet_state("default".to_string(), 1_700_000_001)
+            .await
+            .unwrap();
+        pet_state.current_wave = 5;
+        pet_state.level = 3;
+        actor.save_pet_state(pet_state).await.unwrap();
+
+        let profile = actor.get_rpg_profile().await.unwrap();
+        assert_eq!(profile.highest_wave, 1);
+
+        // Graceful shutdown drains queue and checkpoints WAL (TRUNCATE)
+        actor.shutdown().await.unwrap();
+
+        let wal_path = tmp.path().join("tappet.db-wal");
+        if wal_path.exists() {
+            let wal_len = fs::metadata(&wal_path).unwrap().len();
+            assert_eq!(wal_len, 0, "expected WAL file to be truncated to 0 bytes");
+        }
+
+        // Reopen and verify persistence survived shutdown
+        let reopened = DbActorHandle::spawn_file(db_path).unwrap();
+        let loaded_state = reopened
+            .get_or_create_pet_state("default".to_string(), 1_700_000_010)
+            .await
+            .unwrap();
+        assert_eq!(loaded_state.current_wave, 5);
+        assert_eq!(loaded_state.level, 3);
+        reopened.shutdown().await.unwrap();
+    }
+}
