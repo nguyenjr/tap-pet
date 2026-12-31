@@ -18,26 +18,31 @@ use tauri_plugin_autostart::MacosLauncher;
 use crate::assets::watcher::spawn_pet_watcher;
 use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
-    apply_and_broadcast_settings_patch, bootstrap_state, open_logs_folder, sync_autostart_state,
-    update_hit_rects, update_settings,
+    apply_and_broadcast_settings_patch, bootstrap_state, get_activity_stats, open_logs_folder,
+    sync_autostart_state, update_hit_rects, update_settings,
 };
-use crate::ipc::events::{emit_notification_card, emit_overlay_visibility};
+use crate::ipc::events::{emit_input_pulse, emit_notification_card, emit_overlay_visibility};
 use crate::ipc::protocol::handle_pet_asset_request;
 use crate::ipc::types::NotificationCard;
 use crate::logging::init_logging;
 use crate::platform::fullscreen::Win32FullscreenProbe;
 use crate::platform::geometry::{compute_overlay_placement, select_target_monitor};
 use crate::platform::hit_test::spawn_hit_test_poller;
+use crate::platform::raw_input::{
+    align_bucket_start, InputBucketPlanner, RawInputHandle, DEFAULT_BUCKET_INTERVAL_SECS,
+};
 use crate::platform::taskbar::{
     apply_overlay_ex_styles, position_overlay_window, Win32DisplayProbe,
 };
 use crate::settings::{
     load_or_recover, InputTrackingSettingsPatch, RpgSettingsPatch, SettingsPatch,
 };
-use crate::state::{AppState, TrayMenuItems};
+use crate::state::{AppState, AppStateInit, TrayMenuItems};
 use crate::traits::{DisplayProbe, FullscreenProbe};
 
 const DISPLAY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const INPUT_PULSE_INTERVAL: Duration = Duration::from_millis(500);
+const INPUT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
 
 const TRAY_ID_TOGGLE_MODE: &str = "tray_toggle_mode";
 const TRAY_ID_TOGGLE_INPUT: &str = "tray_toggle_input";
@@ -221,11 +226,108 @@ fn spawn_display_and_visibility_loop(app: AppHandle, overlay_hwnd: isize) {
     });
 }
 
+fn spawn_input_flusher(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let shutdown = state.shutdown.clone();
+    let mut settings_rx = state.settings_tx.subscribe();
+    let initial_rpg_active = state.current_settings().rpg.rpg_active;
+
+    tauri::async_runtime::spawn(async move {
+        let mut planner = InputBucketPlanner::new(initial_rpg_active, DEFAULT_BUCKET_INTERVAL_SECS);
+        let mut pulse_ticker = tokio::time::interval(INPUT_PULSE_INTERVAL);
+        pulse_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut flush_ticker = tokio::time::interval(INPUT_FLUSH_INTERVAL);
+        flush_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = pulse_ticker.tick() => {
+                    let state = app.state::<AppState>();
+                    let (keys, clicks) = state.raw_input.counters().drain_pulse();
+                    if keys > 0 || clicks > 0 {
+                        emit_input_pulse(&app, keys, clicks);
+                    }
+                }
+                _ = flush_ticker.tick() => {
+                    let state = app.state::<AppState>();
+                    let (keys, clicks) = state.raw_input.counters().drain_pending();
+                    if let Some(flush) = planner.plan_periodic_flush(now_unix_secs(), keys, clicks) {
+                        if let Err(err) = state
+                            .db
+                            .flush_input_bucket(
+                                flush.bucket_start,
+                                flush.rpg_active,
+                                flush.keys,
+                                flush.clicks,
+                            )
+                            .await
+                        {
+                            tracing::warn!(%err, "Failed to flush periodic input bucket");
+                        }
+                    }
+                }
+                changed = settings_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let state = app.state::<AppState>();
+                    let next_settings = settings_rx.borrow_and_update().clone();
+                    state
+                        .raw_input
+                        .counters()
+                        .sync_from_settings(&next_settings.input_tracking);
+
+                    if next_settings.rpg.rpg_active != planner.current_rpg_active() {
+                        let (keys, clicks) = state.raw_input.counters().drain_pending();
+                        if let Some(flush) = planner.plan_mode_change(
+                            now_unix_secs(),
+                            next_settings.rpg.rpg_active,
+                            keys,
+                            clicks,
+                        ) {
+                            if let Err(err) = state
+                                .db
+                                .flush_input_bucket(
+                                    flush.bucket_start,
+                                    flush.rpg_active,
+                                    flush.keys,
+                                    flush.clicks,
+                                )
+                                .await
+                            {
+                                tracing::warn!(%err, "Failed to flush mode-split input bucket");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn perform_ordered_shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         if !state.shutdown.is_cancelled() {
             tracing::info!("Initiating ordered Tap Pet shutdown");
             state.shutdown.cancel();
+            state.raw_input.shutdown();
+
+            let (keys, clicks) = state.raw_input.counters().drain_pending();
+            if keys > 0 || clicks > 0 {
+                let bucket_start =
+                    align_bucket_start(now_unix_secs(), DEFAULT_BUCKET_INTERVAL_SECS);
+                let rpg_active = state.current_settings().rpg.rpg_active;
+                if let Err(err) =
+                    state
+                        .db
+                        .flush_input_bucket_blocking(bucket_start, rpg_active, keys, clicks)
+                {
+                    tracing::warn!(%err, "Failed to flush final input bucket on shutdown");
+                }
+            }
+
             state.db.shutdown_blocking();
         }
     }
@@ -384,6 +486,7 @@ pub fn run() {
             bootstrap_state,
             update_settings,
             update_hit_rects,
+            get_activity_stats,
             open_logs_folder,
         ])
         .setup(|app| {
@@ -407,19 +510,27 @@ pub fn run() {
 
             let load_outcome = load_or_recover(&settings_path, now_unix_secs())?;
             let db = DbActorHandle::spawn_file(db_path)?;
+            let raw_input = match RawInputHandle::spawn(&load_outcome.settings.input_tracking) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    tracing::error!(%err, "Failed to start Raw Input thread; continuing with detached counters");
+                    RawInputHandle::detached(&load_outcome.settings.input_tracking)
+                }
+            };
             let default_pet_dir = resolve_default_pet_dir(app.handle());
 
             sync_autostart_state(app.handle(), load_outcome.settings.general.launch_on_startup);
 
-            app.manage(AppState::new(
-                load_outcome.settings,
+            app.manage(AppState::new(AppStateInit {
+                initial_settings: load_outcome.settings,
                 settings_path,
-                load_outcome.recovered_from_corrupt,
+                settings_recovered: load_outcome.recovered_from_corrupt,
                 default_pet_dir,
                 logs_dir,
                 db,
+                raw_input,
                 log_guard,
-            ));
+            }));
 
             setup_system_tray(app.handle())?;
 
@@ -446,6 +557,7 @@ pub fn run() {
             }
 
             spawn_pet_watcher(app.handle().clone());
+            spawn_input_flusher(app.handle().clone());
 
             if load_outcome.recovered_from_corrupt {
                 let app_handle = app.handle().clone();

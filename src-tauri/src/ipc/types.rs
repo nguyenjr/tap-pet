@@ -1,12 +1,21 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::db::queries::{DiscoveredPet, PetState, RpgProfile};
+use crate::db::queries::{
+    ActivityStats, DailyActivityPoint, DiscoveredPet, HourlyActivityPoint, PetState, RpgProfile,
+};
 use crate::settings::AppSettings;
 
 pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay:visibility";
 pub const PETS_CATALOG_UPDATED_EVENT: &str = "pets:catalog_updated";
 pub const NOTIFICATION_SHOW_EVENT: &str = "notification:show";
+pub const INPUT_PULSE_EVENT: &str = "input:pulse";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct InputPulseEvent {
+    pub keys: u32,
+    pub clicks: u32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct OverlayVisibilityEvent {
@@ -93,10 +102,14 @@ pub fn render_typescript_bindings() -> String {
         HitRect::decl(),
         OverlayVisibilityEvent::decl(),
         NotificationCard::decl(),
+        InputPulseEvent::decl(),
         PetAssetMeta::decl(),
         DiscoveredPet::decl(),
         PetState::decl(),
         RpgProfile::decl(),
+        DailyActivityPoint::decl(),
+        HourlyActivityPoint::decl(),
+        ActivityStats::decl(),
         BootstrapPayload::decl(),
     ];
 

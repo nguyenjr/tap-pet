@@ -52,6 +52,46 @@ pub struct RpgProfile {
     pub updated_at: i64,
 }
 
+/// Daily aggregated Input Bucket totals for the 365-day activity heatmap.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct DailyActivityPoint {
+    /// UTC date formatted as `YYYY-MM-DD`.
+    pub date: String,
+    #[ts(type = "number")]
+    pub keys: i64,
+    #[ts(type = "number")]
+    pub clicks: i64,
+}
+
+/// Hourly aggregated Input Bucket totals (`0..=23` UTC) for peak focus hour charts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct HourlyActivityPoint {
+    pub hour: u8,
+    #[ts(type = "number")]
+    pub keys: i64,
+    #[ts(type = "number")]
+    pub clicks: i64,
+}
+
+/// Rollup statistics computed from `input_buckets` over a requested day range.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct ActivityStats {
+    #[ts(type = "number")]
+    pub total_keys: i64,
+    #[ts(type = "number")]
+    pub total_clicks: i64,
+    pub daily_heatmap: Vec<DailyActivityPoint>,
+    pub peak_hours: Vec<HourlyActivityPoint>,
+    #[ts(type = "number")]
+    pub companion_keys: i64,
+    #[ts(type = "number")]
+    pub companion_clicks: i64,
+    #[ts(type = "number")]
+    pub rpg_keys: i64,
+    #[ts(type = "number")]
+    pub rpg_clicks: i64,
+}
+
 /// Synchronizes discovered Pet Packs into `discovered_pets`.
 ///
 /// Packs present in `packs` are upserted with `is_available = 1` (preserving `is_unlocked` and
@@ -257,6 +297,151 @@ pub fn checkpoint_wal_truncate(conn: &Connection) -> rusqlite::Result<(i32, i32,
     })
 }
 
+/// Upserts keystroke and click deltas into `input_buckets` keyed by `(bucket_start, rpg_active)`.
+pub fn flush_input_bucket(
+    conn: &Connection,
+    bucket_start: i64,
+    rpg_active: bool,
+    keys: u32,
+    clicks: u32,
+) -> rusqlite::Result<()> {
+    if keys == 0 && clicks == 0 {
+        return Ok(());
+    }
+
+    conn.execute(
+        r#"
+        INSERT INTO input_buckets (bucket_start, rpg_active, key_count, click_count)
+        VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(bucket_start, rpg_active) DO UPDATE SET
+            key_count   = input_buckets.key_count + excluded.key_count,
+            click_count = input_buckets.click_count + excluded.click_count
+        "#,
+        params![
+            bucket_start,
+            if rpg_active { 1i64 } else { 0i64 },
+            i64::from(keys),
+            i64::from(clicks),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Computes indexed SQLite rollups over `input_buckets` for the last `range_days` calendar days
+/// ending at `now_epoch_secs` (inclusive).
+pub fn get_activity_stats(
+    conn: &Connection,
+    range_days: u32,
+    now_epoch_secs: i64,
+) -> rusqlite::Result<ActivityStats> {
+    let clamped_days = i64::from(range_days.clamp(1, 3_650));
+    let day_start = now_epoch_secs.div_euclid(86_400) * 86_400;
+    let cutoff_secs = day_start - (clamped_days - 1) * 86_400;
+
+    let mut companion_keys = 0i64;
+    let mut companion_clicks = 0i64;
+    let mut rpg_keys = 0i64;
+    let mut rpg_clicks = 0i64;
+
+    {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT rpg_active, COALESCE(SUM(key_count), 0), COALESCE(SUM(click_count), 0)
+            FROM input_buckets
+            WHERE bucket_start >= ?1 AND bucket_start <= ?2
+            GROUP BY rpg_active
+            "#,
+        )?;
+        let rows = stmt.query_map(params![cutoff_secs, now_epoch_secs], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (mode, keys, clicks) = row?;
+            if mode == 0 {
+                companion_keys = keys;
+                companion_clicks = clicks;
+            } else {
+                rpg_keys = keys;
+                rpg_clicks = clicks;
+            }
+        }
+    }
+
+    let daily_heatmap = {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT date(bucket_start, 'unixepoch') AS day,
+                   COALESCE(SUM(key_count), 0),
+                   COALESCE(SUM(click_count), 0)
+            FROM input_buckets
+            WHERE bucket_start >= ?1 AND bucket_start <= ?2
+            GROUP BY day
+            ORDER BY day ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![cutoff_secs, now_epoch_secs], |row| {
+            Ok(DailyActivityPoint {
+                date: row.get(0)?,
+                keys: row.get(1)?,
+                clicks: row.get(2)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut peak_hours: Vec<HourlyActivityPoint> = (0u8..24)
+        .map(|hour| HourlyActivityPoint {
+            hour,
+            keys: 0,
+            clicks: 0,
+        })
+        .collect();
+
+    {
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT CAST(strftime('%H', bucket_start, 'unixepoch') AS INTEGER) AS hour,
+                   COALESCE(SUM(key_count), 0),
+                   COALESCE(SUM(click_count), 0)
+            FROM input_buckets
+            WHERE bucket_start >= ?1 AND bucket_start <= ?2
+            GROUP BY hour
+            ORDER BY hour ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![cutoff_secs, now_epoch_secs], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (hour, keys, clicks) = row?;
+            if (0..24).contains(&hour) {
+                let slot = &mut peak_hours[hour as usize];
+                slot.keys = keys;
+                slot.clicks = clicks;
+            }
+        }
+    }
+
+    Ok(ActivityStats {
+        total_keys: companion_keys + rpg_keys,
+        total_clicks: companion_clicks + rpg_clicks,
+        daily_heatmap,
+        peak_hours,
+        companion_keys,
+        companion_clicks,
+        rpg_keys,
+        rpg_clicks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +512,109 @@ mod tests {
             .find(|p| p.slug == "pixel-fox")
             .unwrap();
         assert!(fox_restored.is_available);
+    }
+
+    #[test]
+    fn input_buckets_composite_pk_accumulates_and_splits_by_mode() {
+        let conn = open_in_memory_connection().unwrap();
+        let bucket = 1_700_000_040; // aligned minute boundary
+
+        // Accumulate twice in Companion Mode
+        flush_input_bucket(&conn, bucket, false, 15, 4).unwrap();
+        flush_input_bucket(&conn, bucket, false, 10, 2).unwrap();
+
+        // Same minute, Idle RPG Mode
+        flush_input_bucket(&conn, bucket, true, 30, 8).unwrap();
+
+        // Zero flush is a no-op
+        flush_input_bucket(&conn, bucket + 60, false, 0, 0).unwrap();
+
+        let row_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM input_buckets", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row_count, 2);
+
+        let stats = get_activity_stats(&conn, 1, bucket + 30).unwrap();
+        assert_eq!(stats.companion_keys, 25);
+        assert_eq!(stats.companion_clicks, 6);
+        assert_eq!(stats.rpg_keys, 30);
+        assert_eq!(stats.rpg_clicks, 8);
+        assert_eq!(stats.total_keys, 55);
+        assert_eq!(stats.total_clicks, 14);
+    }
+
+    #[test]
+    fn get_activity_stats_computes_365_day_heatmap_and_peak_hours() {
+        let conn = open_in_memory_connection().unwrap();
+
+        // Anchor: 2026-06-15 15:30:00 UTC = 1781537400
+        // Day start: 2026-06-15 00:00:00 UTC = 1781481600
+        let day_start = 1_781_481_600i64;
+        let now = day_start + 15 * 3_600 + 30 * 60;
+
+        // Today at 09:00 UTC (Companion) and 14:00 UTC (Idle RPG)
+        flush_input_bucket(&conn, day_start + 9 * 3_600, false, 100, 20).unwrap();
+        flush_input_bucket(&conn, day_start + 14 * 3_600, true, 50, 10).unwrap();
+
+        // 100 days ago at 09:00 UTC (Companion) — inside 365-day window
+        let d_minus_100 = day_start - 100 * 86_400;
+        flush_input_bucket(&conn, d_minus_100 + 9 * 3_600, false, 40, 5).unwrap();
+
+        // 365 days ago — outside the 365-calendar-day window (cutoff is day_start - 364*86400)
+        let d_minus_365 = day_start - 365 * 86_400;
+        flush_input_bucket(&conn, d_minus_365 + 10 * 3_600, false, 999, 999).unwrap();
+
+        let stats = get_activity_stats(&conn, 365, now).unwrap();
+
+        assert_eq!(stats.companion_keys, 140);
+        assert_eq!(stats.companion_clicks, 25);
+        assert_eq!(stats.rpg_keys, 50);
+        assert_eq!(stats.rpg_clicks, 10);
+        assert_eq!(stats.total_keys, 190);
+        assert_eq!(stats.total_clicks, 35);
+
+        assert_eq!(stats.daily_heatmap.len(), 2);
+        assert_eq!(
+            stats.daily_heatmap[0],
+            DailyActivityPoint {
+                date: "2026-03-07".to_string(),
+                keys: 40,
+                clicks: 5,
+            }
+        );
+        assert_eq!(
+            stats.daily_heatmap[1],
+            DailyActivityPoint {
+                date: "2026-06-15".to_string(),
+                keys: 150,
+                clicks: 30,
+            }
+        );
+
+        assert_eq!(stats.peak_hours.len(), 24);
+        assert_eq!(
+            stats.peak_hours[9],
+            HourlyActivityPoint {
+                hour: 9,
+                keys: 140,
+                clicks: 25,
+            }
+        );
+        assert_eq!(
+            stats.peak_hours[14],
+            HourlyActivityPoint {
+                hour: 14,
+                keys: 50,
+                clicks: 10,
+            }
+        );
+        assert_eq!(
+            stats.peak_hours[10],
+            HourlyActivityPoint {
+                hour: 10,
+                keys: 0,
+                clicks: 0,
+            }
+        );
     }
 }

@@ -6,8 +6,9 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::db::queries::{
-    checkpoint_wal_truncate, get_or_create_pet_state, get_rpg_profile, list_discovered_pets,
-    save_pet_state, sync_discovered_pets, DiscoveredPet, PetState, RpgProfile,
+    checkpoint_wal_truncate, flush_input_bucket, get_activity_stats, get_or_create_pet_state,
+    get_rpg_profile, list_discovered_pets, save_pet_state, sync_discovered_pets, ActivityStats,
+    DiscoveredPet, PetState, RpgProfile,
 };
 use crate::db::{open_file_connection, open_in_memory_connection};
 
@@ -33,6 +34,18 @@ pub enum DbCommand {
     },
     GetRpgProfile {
         reply: oneshot::Sender<Result<RpgProfile, String>>,
+    },
+    FlushInputBucket {
+        bucket_start: i64,
+        rpg_active: bool,
+        keys: u32,
+        clicks: u32,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    GetActivityStats {
+        range_days: u32,
+        now_epoch_secs: i64,
+        reply: oneshot::Sender<Result<ActivityStats, String>>,
     },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
@@ -106,6 +119,27 @@ impl DbActorHandle {
                         }
                         DbCommand::GetRpgProfile { reply } => {
                             let res = get_rpg_profile(&conn).map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::FlushInputBucket {
+                            bucket_start,
+                            rpg_active,
+                            keys,
+                            clicks,
+                            reply,
+                        } => {
+                            let res =
+                                flush_input_bucket(&conn, bucket_start, rpg_active, keys, clicks)
+                                    .map_err(|e| e.to_string());
+                            let _ = reply.send(res);
+                        }
+                        DbCommand::GetActivityStats {
+                            range_days,
+                            now_epoch_secs,
+                            reply,
+                        } => {
+                            let res = get_activity_stats(&conn, range_days, now_epoch_secs)
+                                .map_err(|e| e.to_string());
                             let _ = reply.send(res);
                         }
                         DbCommand::Shutdown { reply } => {
@@ -190,6 +224,74 @@ impl DbActorHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(DbCommand::GetRpgProfile { reply })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn flush_input_bucket(
+        &self,
+        bucket_start: i64,
+        rpg_active: bool,
+        keys: u32,
+        clicks: u32,
+    ) -> Result<(), String> {
+        if keys == 0 && clicks == 0 {
+            return Ok(());
+        }
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::FlushInputBucket {
+                bucket_start,
+                rpg_active,
+                keys,
+                clicks,
+                reply,
+            })
+            .await
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    /// Synchronous flush helper used during ordered shutdown after stopping Raw Input.
+    pub fn flush_input_bucket_blocking(
+        &self,
+        bucket_start: i64,
+        rpg_active: bool,
+        keys: u32,
+        clicks: u32,
+    ) -> Result<(), String> {
+        if keys == 0 && clicks == 0 {
+            return Ok(());
+        }
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .blocking_send(DbCommand::FlushInputBucket {
+                bucket_start,
+                rpg_active,
+                keys,
+                clicks,
+                reply,
+            })
+            .map_err(|_| "SQLite actor channel closed".to_string())?;
+        rx.blocking_recv()
+            .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn get_activity_stats(
+        &self,
+        range_days: u32,
+        now_epoch_secs: i64,
+    ) -> Result<ActivityStats, String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::GetActivityStats {
+                range_days,
+                now_epoch_secs,
+                reply,
+            })
             .await
             .map_err(|_| "SQLite actor channel closed".to_string())?;
         rx.await
@@ -286,5 +388,47 @@ mod tests {
         assert_eq!(loaded_state.current_wave, 5);
         assert_eq!(loaded_state.level, 3);
         reopened.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn shutdown_drain_flushes_pending_input_buckets_and_truncates_wal() {
+        use crate::platform::raw_input::{align_bucket_start, CountedInput, InputCounters};
+        use crate::settings::InputTrackingSettings;
+
+        let tmp = tempdir().unwrap();
+        let db_path = tmp.path().join("tappet-shutdown-drain.db");
+        let actor = DbActorHandle::spawn_file(db_path.clone()).unwrap();
+
+        let counters = InputCounters::new(&InputTrackingSettings::default());
+        counters.record_counted(CountedInput { keys: 18, clicks: 6 }, 1_781_485_200_000);
+
+        let now_secs = 1_781_485_245;
+        let bucket_start = align_bucket_start(now_secs, 60);
+        let (keys, clicks) = counters.drain_pending();
+        actor
+            .flush_input_bucket_blocking(bucket_start, true, keys, clicks)
+            .unwrap();
+        actor.shutdown_blocking();
+
+        let wal_path = tmp.path().join("tappet-shutdown-drain.db-wal");
+        if wal_path.exists() {
+            let wal_len = fs::metadata(&wal_path).unwrap().len();
+            assert_eq!(wal_len, 0, "expected WAL file to be truncated to 0 bytes");
+        }
+
+        // Reopen via runtime and verify drained counts survived shutdown
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let reopened = DbActorHandle::spawn_file(db_path).unwrap();
+            let stats = reopened
+                .get_activity_stats(1, now_secs + 10)
+                .await
+                .unwrap();
+            assert_eq!(stats.rpg_keys, 18);
+            assert_eq!(stats.rpg_clicks, 6);
+            assert_eq!(stats.total_keys, 18);
+            assert_eq!(stats.total_clicks, 6);
+            reopened.shutdown().await.unwrap();
+        });
     }
 }

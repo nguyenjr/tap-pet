@@ -125,6 +125,8 @@ impl Default for NotificationSettings {
 #[serde(default)]
 pub struct InputTrackingSettings {
     pub enabled: bool,
+    pub count_keystrokes: bool,
+    pub count_mouse_clicks: bool,
     pub ignore_key_repeat: bool,
     pub max_inputs_per_sec: u32,
 }
@@ -133,6 +135,8 @@ impl Default for InputTrackingSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            count_keystrokes: true,
+            count_mouse_clicks: true,
             ignore_key_repeat: true,
             max_inputs_per_sec: 15,
         }
@@ -230,6 +234,8 @@ pub struct NotificationSettingsPatch {
 #[serde(default)]
 pub struct InputTrackingSettingsPatch {
     pub enabled: Option<bool>,
+    pub count_keystrokes: Option<bool>,
+    pub count_mouse_clicks: Option<bool>,
     pub ignore_key_repeat: Option<bool>,
     pub max_inputs_per_sec: Option<u32>,
 }
@@ -332,6 +338,12 @@ impl AppSettings {
         if let Some(i) = patch.input_tracking {
             if let Some(v) = i.enabled {
                 self.input_tracking.enabled = v;
+            }
+            if let Some(v) = i.count_keystrokes {
+                self.input_tracking.count_keystrokes = v;
+            }
+            if let Some(v) = i.count_mouse_clicks {
+                self.input_tracking.count_mouse_clicks = v;
             }
             if let Some(v) = i.ignore_key_repeat {
                 self.input_tracking.ignore_key_repeat = v;

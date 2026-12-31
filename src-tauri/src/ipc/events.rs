@@ -2,8 +2,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::queries::DiscoveredPet;
 use crate::ipc::types::{
-    NotificationCard, OverlayVisibilityEvent, NOTIFICATION_SHOW_EVENT, OVERLAY_VISIBILITY_EVENT,
-    PETS_CATALOG_UPDATED_EVENT,
+    InputPulseEvent, NotificationCard, OverlayVisibilityEvent, INPUT_PULSE_EVENT,
+    NOTIFICATION_SHOW_EVENT, OVERLAY_VISIBILITY_EVENT, PETS_CATALOG_UPDATED_EVENT,
 };
 
 pub fn emit_overlay_visibility(app: &AppHandle, visible: bool, reason: impl Into<String>) {
@@ -25,5 +25,15 @@ pub fn emit_pets_catalog_updated(app: &AppHandle, pets: Vec<DiscoveredPet>) {
 pub fn emit_notification_card(app: &AppHandle, card: NotificationCard) {
     if let Err(err) = app.emit(NOTIFICATION_SHOW_EVENT, card) {
         tracing::warn!(%err, "Failed to emit notification:show event");
+    }
+}
+
+pub fn emit_input_pulse(app: &AppHandle, keys: u32, clicks: u32) {
+    if keys == 0 && clicks == 0 {
+        return;
+    }
+    let payload = InputPulseEvent { keys, clicks };
+    if let Err(err) = app.emit(INPUT_PULSE_EVENT, payload) {
+        tracing::warn!(%err, "Failed to emit input:pulse event");
     }
 }
