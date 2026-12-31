@@ -214,8 +214,8 @@ pub struct RpgTickOutput {
     pub wave_snapshot: Option<RpgSnapshot>,
     /// True when a discrete milestone occurred (Enemy KO, level-up, Wave clear/defeat, loot claim).
     pub persist_needed: bool,
-    /// Items that were auto-claimed on this tick and must be persisted to `inventory_items`.
-    pub claimed_loot_items: Vec<PendingLootDrop>,
+    /// Equipment auto-claimed on this tick that must be persisted to `inventory_items`.
+    pub claimed_equipment: Vec<PendingLootDrop>,
 }
 
 /// Dynamic engagement distance in normalized `[0.0, 1.0]` lane units.
@@ -645,27 +645,29 @@ impl RpgEngine {
         let mut events = Vec::new();
         let mut persist_needed = false;
         let mut wave_snapshot = None;
-        let mut claimed_loot_items = Vec::new();
+        let mut claimed_equipment = Vec::new();
 
-        // Tick down pending loot auto-claim timer even during combat/waiting
-        if let Some(loot) = self.pending_loot.as_mut() {
-            if loot.ticks_remaining > 1 {
-                loot.ticks_remaining -= 1;
-            } else {
-                let claimed = self.pending_loot.take().unwrap();
-                events.push(CombatEvent::LootClaimed {
-                    drop_id: claimed.drop_id,
-                    item_id: claimed.item_id.clone(),
-                    item_name: claimed.item_name.clone(),
-                    auto_claimed: true,
-                });
-                claimed_loot_items.push(claimed);
-                persist_needed = true;
-                if matches!(self.phase, WavePhase::LootWaiting) {
-                    self.phase = WavePhase::Victory {
-                        ticks_remaining: VICTORY_TICKS,
-                    };
-                    self.pet_anim_state = RpgAnimState::Victory;
+        // Tick down pending loot auto-claim timer only when auto_advance_waves is enabled
+        if auto_advance_waves {
+            if let Some(loot) = self.pending_loot.as_mut() {
+                if loot.ticks_remaining > 1 {
+                    loot.ticks_remaining -= 1;
+                } else {
+                    let claimed = self.pending_loot.take().unwrap();
+                    events.push(CombatEvent::LootClaimed {
+                        drop_id: claimed.drop_id,
+                        item_id: claimed.item_id.clone(),
+                        item_name: claimed.item_name.clone(),
+                        auto_claimed: true,
+                    });
+                    claimed_equipment.push(claimed);
+                    persist_needed = true;
+                    if matches!(self.phase, WavePhase::LootWaiting) {
+                        self.phase = WavePhase::Victory {
+                            ticks_remaining: VICTORY_TICKS,
+                        };
+                        self.pet_anim_state = RpgAnimState::Victory;
+                    }
                 }
             }
         }
@@ -766,7 +768,7 @@ impl RpgEngine {
             tick_diff,
             wave_snapshot,
             persist_needed,
-            claimed_loot_items,
+            claimed_equipment,
         }
     }
 
@@ -1272,7 +1274,7 @@ mod tests {
             if out.tick_diff.pet_anim_state == RpgAnimState::LootWaiting {
                 saw_loot_waiting = true;
             }
-            if !out.claimed_loot_items.is_empty() {
+            if !out.claimed_equipment.is_empty() {
                 auto_claimed = true;
             }
             if engine.pet_state().current_wave == 6 {
@@ -1284,6 +1286,69 @@ mod tests {
         assert!(saw_loot_waiting, "expected LootWaiting state after boss drop");
         assert!(auto_claimed, "expected 30s auto-claim to collect pending loot");
         assert!(advanced_to_wave_6, "expected auto_advance_waves to advance to Wave 6");
+    }
+
+    #[test]
+    fn pending_loot_does_not_auto_claim_when_auto_advance_is_false_and_claims_explicitly() {
+        let mut rng = SplitMix64Rng::seeded(55);
+        let packs = vec![sample_discovered("default", "Tap Pet", true)];
+
+        // Overpowered Pet on Boss Wave 5 clears in 1 hit and gets 100% Boss loot drop
+        let mut pet = sample_pet_state("default", 5);
+        pet.base_attack = 999;
+        let mut engine = RpgEngine::new(
+            pet,
+            "Tap Pet".to_string(),
+            "pet-asset://localhost/default/spritesheet.png".to_string(),
+            1,
+            StatBonus::default(),
+            sample_profile(),
+            &packs,
+            &[],
+            &mut rng,
+        );
+
+        let mut drop_id = None;
+        let mut step = 0i64;
+        while step < 30 {
+            let out = engine.tick(0.15, false, &packs, &[], 1_700_000_000 + step, &mut rng);
+            step += 1;
+            assert!(
+                out.claimed_equipment.is_empty(),
+                "must not auto-claim loot while auto_advance_waves is false"
+            );
+            if let Some(loot) = engine.pending_loot() {
+                drop_id = Some(loot.drop_id);
+                break;
+            }
+        }
+        let drop_id = drop_id.expect("expected Boss Wave 5 to drop Equipment");
+
+        // Advance 70+ ticks (> LOOT_AUTO_CLAIM_TICKS == 60) with auto_advance_waves == false
+        for _ in 0..70 {
+            let out = engine.tick(0.15, false, &packs, &[], 1_700_000_000 + step, &mut rng);
+            step += 1;
+            assert!(
+                out.claimed_equipment.is_empty(),
+                "must not auto-claim pending Equipment when auto_advance_waves is false"
+            );
+            assert_eq!(out.tick_diff.pet_anim_state, RpgAnimState::LootWaiting);
+            assert!(engine.pending_loot().is_some());
+        }
+
+        // Explicitly claiming via claim_loot succeeds cleanly
+        let claimed = engine
+            .claim_loot(drop_id)
+            .expect("expected explicit claim_loot to succeed");
+        assert_eq!(claimed.drop_id, drop_id);
+        assert!(engine.pending_loot().is_none());
+
+        // Subsequent victory ticks complete and replay Wave 5 (since auto_advance_waves == false)
+        for _ in 0..VICTORY_TICKS {
+            let _ = engine.tick(0.15, false, &packs, &[], 1_700_000_000 + step, &mut rng);
+            step += 1;
+        }
+        assert_eq!(engine.pet_state().current_wave, 5);
     }
 
     #[test]

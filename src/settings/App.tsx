@@ -336,7 +336,12 @@ export function App() {
 
   const weapons = inventory.filter((i) => i.item_type === "weapon");
   const charms = inventory.filter((i) => i.item_type === "charm");
-  const acBadge = actionCenterBadge(actionCenterStatus);
+  const effectiveActionCenterStatus: ActionCenterStatus = actionCenterAvailable
+    ? settings.notifications.action_center_mirroring
+      ? "available"
+      : "disabled"
+    : actionCenterStatus;
+  const acBadge = actionCenterBadge(effectiveActionCenterStatus);
 
   return (
     <div className="settings-shell">

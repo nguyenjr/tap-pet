@@ -1,10 +1,7 @@
-use crate::traits::{DisplayProbe, IdleProbe, MonitorInfo, PhysicalRect, TaskbarInfo};
+use crate::traits::{DisplayProbe, MonitorInfo, PhysicalRect, TaskbarInfo};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Win32DisplayProbe;
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Win32IdleProbe;
 
 #[cfg(windows)]
 mod imp {
@@ -16,9 +13,7 @@ mod imp {
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
     };
-    use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::Shell::{
         SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE,
         ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
@@ -207,21 +202,6 @@ mod imp {
             );
         }
     }
-
-    pub fn query_idle_ms() -> u64 {
-        unsafe {
-            let mut lii = LASTINPUTINFO {
-                cbSize: size_of::<LASTINPUTINFO>() as u32,
-                dwTime: 0,
-            };
-            if GetLastInputInfo(&mut lii).as_bool() {
-                let now = GetTickCount();
-                now.wrapping_sub(lii.dwTime) as u64
-            } else {
-                0
-            }
-        }
-    }
 }
 
 impl DisplayProbe for Win32DisplayProbe {
@@ -250,19 +230,6 @@ impl DisplayProbe for Win32DisplayProbe {
                 auto_hide: false,
                 visible: true,
             }
-        }
-    }
-}
-
-impl IdleProbe for Win32IdleProbe {
-    fn idle_ms(&self) -> u64 {
-        #[cfg(windows)]
-        {
-            imp::query_idle_ms()
-        }
-        #[cfg(not(windows))]
-        {
-            0
         }
     }
 }

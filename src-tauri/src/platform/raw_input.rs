@@ -443,7 +443,6 @@ mod win32_impl {
     use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -465,19 +464,13 @@ mod win32_impl {
 
     use super::{InputCounters, InputRateLimiter, RawInputEvent, RawInputHandle};
     use crate::settings::InputTrackingSettings;
+    use crate::traits::{Clock, SystemClock};
 
     static CLASS_SEQ: AtomicU32 = AtomicU32::new(1);
 
     struct CallbackState {
         counters: Arc<InputCounters>,
         rate_limiter: InputRateLimiter,
-    }
-
-    fn now_unix_ms() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0)
     }
 
     fn count_mouse_down_buttons(button_flags: u16) -> u32 {
@@ -525,7 +518,7 @@ mod win32_impl {
                     if written != u32::MAX && (written as usize) >= size_of::<RAWINPUTHEADER>() {
                         let raw = raw_buf.assume_init_ref();
                         let config = state.counters.read_config();
-                        let now_ms = now_unix_ms();
+                        let now_ms = SystemClock.now_ms();
 
                         if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
                             let vkey = raw.data.keyboard.VKey;

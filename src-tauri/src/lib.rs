@@ -10,7 +10,7 @@ pub mod state;
 pub mod traits;
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -22,8 +22,8 @@ use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
     apply_and_broadcast_settings_patch, bootstrap_state, claim_loot, delete_reminder,
     dismiss_notification, ensure_rpg_engine_ready, equip_item, get_activity_stats, get_inventory,
-    list_reminders, open_logs_folder, select_active_pet, set_mode, sync_autostart_state,
-    update_hit_rects, update_settings, upsert_reminder,
+    list_reminders, open_logs_folder, select_active_pet, set_mode, switch_mode,
+    sync_autostart_state, update_hit_rects, update_settings, upsert_reminder,
 };
 use crate::ipc::events::{
     emit_companion_action, emit_input_pulse, emit_notification_card, emit_notification_expire,
@@ -47,14 +47,11 @@ use crate::platform::raw_input::{
 use crate::platform::taskbar::{
     apply_overlay_ex_styles, position_overlay_window, Win32DisplayProbe,
 };
-use crate::settings::{
-    load_or_recover, InputTrackingSettingsPatch, RpgSettingsPatch, SettingsPatch,
-};
-use crate::sim::companion::CompanionAction;
+use crate::settings::{load_or_recover, InputTrackingSettingsPatch, SettingsPatch};
 use crate::sim::rpg::compute_engagement_distance;
 use crate::sim::SimDeltaClamper;
 use crate::state::{AppState, AppStateInit, TrayMenuItems};
-use crate::traits::{DisplayProbe, FullscreenProbe};
+use crate::traits::{Clock, DisplayProbe, FullscreenProbe, SystemClock};
 
 const DISPLAY_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const SIM_TICK_INTERVAL: Duration = Duration::from_millis(500);
@@ -68,20 +65,6 @@ const TRAY_ID_TOGGLE_INPUT: &str = "tray_toggle_input";
 const TRAY_ID_TOGGLE_OVERLAY: &str = "tray_toggle_overlay";
 const TRAY_ID_OPEN_SETTINGS: &str = "tray_open_settings";
 const TRAY_ID_QUIT: &str = "tray_quit";
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn now_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 fn resolve_default_pet_dir(app: &AppHandle) -> PathBuf {
     if let Ok(res_dir) = app.path().resource_dir() {
@@ -289,7 +272,7 @@ fn spawn_input_flusher(app: AppHandle) {
                 _ = flush_ticker.tick() => {
                     let state = app.state::<AppState>();
                     let (keys, clicks) = state.raw_input.counters().drain_pending();
-                    if let Some(flush) = planner.plan_periodic_flush(now_unix_secs(), keys, clicks) {
+                    if let Some(flush) = planner.plan_periodic_flush(SystemClock.now_secs(), keys, clicks) {
                         if let Err(err) = state
                             .db
                             .flush_input_bucket(
@@ -318,7 +301,7 @@ fn spawn_input_flusher(app: AppHandle) {
                     if next_settings.rpg.rpg_active != planner.current_rpg_active() {
                         let (keys, clicks) = state.raw_input.counters().drain_pending();
                         if let Some(flush) = planner.plan_mode_change(
-                            now_unix_secs(),
+                            SystemClock.now_secs(),
                             next_settings.rpg.rpg_active,
                             keys,
                             clicks,
@@ -352,7 +335,7 @@ fn spawn_notification_loop(app: AppHandle, action_center: WinRtActionCenterBridg
     tauri::async_runtime::spawn(async move {
         let idle_probe = Win32IdleProbe;
         let mut built_in =
-            BuiltInReminderScheduler::new(&initial_settings.notifications, now_unix_ms());
+            BuiltInReminderScheduler::new(&initial_settings.notifications, SystemClock.now_ms());
         let mut card_seq: u64 = 1;
 
         let mut tick_interval = tokio::time::interval(NOTIFICATION_TICK_INTERVAL);
@@ -374,7 +357,7 @@ fn spawn_notification_loop(app: AppHandle, action_center: WinRtActionCenterBridg
                             break;
                         }
                         let next = settings_rx.borrow_and_update().clone();
-                        built_in.sync_settings(&next.notifications, now_unix_ms());
+                        built_in.sync_settings(&next.notifications, SystemClock.now_ms());
                         false
                     }
                 }
@@ -382,7 +365,7 @@ fn spawn_notification_loop(app: AppHandle, action_center: WinRtActionCenterBridg
 
             let state = app.state::<AppState>();
             let settings = state.current_settings();
-            let now_ms = now_unix_ms();
+            let now_ms = SystemClock.now_ms();
             let now_secs = now_ms / 1_000;
 
             // 1. Built-in Reminders (in-memory hydration & break with sleep/wake clamping)
@@ -564,7 +547,7 @@ fn spawn_sim_loop(app: AppHandle) {
                 }
             }
 
-            let now_ms = now_unix_ms();
+            let now_ms = SystemClock.now_ms();
             if clamper.ticks_for_now(now_ms) == 0 {
                 continue;
             }
@@ -655,8 +638,8 @@ fn spawn_sim_loop(app: AppHandle) {
                 (output, persist_pair)
             };
 
-            // Persist any auto-claimed loot items to SQLite inventory_items
-            for claimed in tick_output.claimed_loot_items {
+            // Persist any auto-claimed Equipment to SQLite inventory_items
+            for claimed in tick_output.claimed_equipment {
                 if let Err(err) = state
                     .db
                     .add_inventory_item(
@@ -668,7 +651,7 @@ fn spawn_sim_loop(app: AppHandle) {
                     )
                     .await
                 {
-                    tracing::warn!(%err, "Failed to persist auto-claimed loot item");
+                    tracing::warn!(%err, "Failed to persist auto-claimed Equipment");
                 }
             }
 
@@ -704,7 +687,7 @@ fn perform_ordered_shutdown(app: &AppHandle) {
             let (keys, clicks) = state.raw_input.counters().drain_pending();
             if keys > 0 || clicks > 0 {
                 let bucket_start =
-                    align_bucket_start(now_unix_secs(), DEFAULT_BUCKET_INTERVAL_SECS);
+                    align_bucket_start(SystemClock.now_secs(), DEFAULT_BUCKET_INTERVAL_SECS);
                 let rpg_active = state.current_settings().rpg.rpg_active;
                 if let Err(err) =
                     state
@@ -723,7 +706,7 @@ fn perform_ordered_shutdown(app: &AppHandle) {
                 .ok()
                 .and_then(|g| g.as_ref().map(|e| (e.pet_state().clone(), e.profile().clone())));
             if let Some((mut pet_state, mut profile)) = rpg_to_save {
-                let now_secs = now_unix_secs();
+                let now_secs = SystemClock.now_secs();
                 pet_state.updated_at = now_secs;
                 profile.updated_at = now_secs;
                 if let Err(err) = state.db.save_pet_state_blocking(pet_state) {
@@ -792,20 +775,14 @@ fn setup_system_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             TRAY_ID_TOGGLE_MODE => {
-                let state = app.state::<AppState>();
-                let next = !state.current_settings().rpg.rpg_active;
-                let patch = SettingsPatch {
-                    rpg: Some(RpgSettingsPatch {
-                        rpg_active: Some(next),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                };
-                if let Err(err) = apply_and_broadcast_settings_patch(app, &state, patch) {
-                    tracing::error!(%err, "Failed to toggle Companion / Idle RPG Mode");
-                } else if !next {
-                    emit_companion_action(app, CompanionAction::Idle);
-                }
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app_handle.state::<AppState>();
+                    let next = !state.current_settings().rpg.rpg_active;
+                    if let Err(err) = switch_mode(&app_handle, &state, next).await {
+                        tracing::error!(%err, "Failed to toggle Companion / Idle RPG Mode");
+                    }
+                });
             }
             TRAY_ID_TOGGLE_INPUT => {
                 let state = app.state::<AppState>();
@@ -925,7 +902,7 @@ pub fn run() {
 
             tracing::info!("Starting Tap Pet");
 
-            let mut load_outcome = load_or_recover(&settings_path, now_unix_secs())?;
+            let mut load_outcome = load_or_recover(&settings_path, SystemClock.now_secs())?;
             if load_outcome.settings.rpg.start_in_rpg_mode {
                 load_outcome.settings.rpg.rpg_active = true;
             }
@@ -989,7 +966,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(800)).await;
                     let state = app_handle.state::<AppState>();
-                    let now_ms = now_unix_ms();
+                    let now_ms = SystemClock.now_ms();
                     state.enqueue_notification(
                         NotificationCard {
                             card_id: format!("settings-recovered-{}", now_ms / 1_000),

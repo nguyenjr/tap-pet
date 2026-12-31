@@ -103,6 +103,10 @@ impl NotificationRuntime {
             wake: Notify::new(),
         }
     }
+
+    pub fn action_center_capability(&self) -> ActionCenterStatus {
+        self.action_center_capability
+    }
 }
 
 pub struct SimRuntime {

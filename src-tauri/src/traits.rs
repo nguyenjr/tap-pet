@@ -64,6 +64,10 @@ pub struct TaskbarInfo {
 /// Wall-clock time seam for deterministic testing.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
+
+    fn now_secs(&self) -> i64 {
+        self.now_ms() / 1_000
+    }
 }
 
 /// Production wall-clock implementation backed by `SystemTime`.
@@ -125,4 +129,9 @@ pub trait FullscreenProbe: Send + Sync {
 /// User input idle duration probe seam (milliseconds since last input).
 pub trait IdleProbe: Send + Sync {
     fn idle_ms(&self) -> u64;
+}
+
+/// Cursor screen-position probe seam (physical virtual-screen coordinates).
+pub trait CursorProbe: Send + Sync {
+    fn cursor_pos(&self) -> Option<(i32, i32)>;
 }

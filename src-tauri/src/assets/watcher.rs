@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Manager};
@@ -14,6 +14,7 @@ use crate::ipc::types::{NotificationCard, PetAssetMeta};
 use crate::notifications::NotificationSource;
 use crate::settings::save_atomic;
 use crate::state::AppState;
+use crate::traits::{Clock, SystemClock};
 
 const WATCHER_DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -63,13 +64,6 @@ pub fn all_watch_directories(custom: &[String]) -> Vec<PathBuf> {
     dirs
 }
 
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// Scans Pet Pack directories, syncs SQLite `discovered_pets`, updates in-memory catalog,
 /// performs automatic `"default"` fallback if the active Pet disappeared, and emits `pets:catalog_updated`.
 pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, String> {
@@ -86,7 +80,7 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         tracing::warn!("{warning}");
     }
 
-    let now_secs = now_unix_secs();
+    let now_secs = SystemClock.now_secs();
     let discovered_inputs: Vec<DiscoveredPet> = scan
         .packs
         .iter()
