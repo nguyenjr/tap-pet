@@ -45,10 +45,6 @@ export class NotificationCardStore {
   public dismiss(cardId: string): boolean {
     return this.expire(cardId);
   }
-
-  public clear(): void {
-    this.active = null;
-  }
 }
 
 /**

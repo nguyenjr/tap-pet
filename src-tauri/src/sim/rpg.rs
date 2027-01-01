@@ -1,6 +1,11 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::assets::parser::{
+    rows_for_atlas_version, DEFAULT_CELL_HEIGHT, DEFAULT_CELL_WIDTH, DEFAULT_COLUMNS,
+};
 use crate::db::queries::{DiscoveredPet, PetState, RpgProfile};
 use crate::ipc::types::PetAssetMeta;
 use crate::sim::catalog::{roll_loot_drop, EquipmentType, StatBonus};
@@ -39,22 +44,6 @@ pub enum RpgAnimState {
     BossTelegraph, // Row 8 (2 ticks -> 1.5x dmg)
 }
 
-impl RpgAnimState {
-    pub const fn codex_row(self) -> u8 {
-        match self {
-            Self::Resting => 0,
-            Self::MarchingRight => 1,
-            Self::MarchingLeft => 2,
-            Self::Victory => 3,
-            Self::Attacking => 4,
-            Self::Defeated => 5,
-            Self::LootWaiting => 6,
-            Self::ChargingSkill => 7,
-            Self::BossTelegraph => 8,
-        }
-    }
-}
-
 /// Active Enemy combatant in the current Wave.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 pub struct RpgEnemyState {
@@ -63,6 +52,10 @@ pub struct RpgEnemyState {
     pub display_name: String,
     pub sprite_url: String,
     pub atlas_version: u8,
+    pub cell_width: u32,
+    pub cell_height: u32,
+    pub columns: u32,
+    pub rows: u32,
     pub is_boss: bool,
     pub is_shadow_clone: bool,
     pub x: f64,
@@ -348,6 +341,10 @@ pub struct RpgEngine {
     pet_display_name: String,
     pet_sprite_url: String,
     pet_atlas_version: u8,
+    pet_cell_width: u32,
+    pet_cell_height: u32,
+    pet_columns: u32,
+    pet_rows: u32,
     equipment_bonuses: StatBonus,
     profile: RpgProfile,
 
@@ -368,12 +365,14 @@ pub struct RpgEngine {
 }
 
 impl RpgEngine {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mut pet_state: PetState,
         pet_meta: &PetAssetMeta,
         equipment_bonuses: StatBonus,
         profile: RpgProfile,
         discovered_pets: &[DiscoveredPet],
+        pet_meta_cache: &HashMap<String, PetAssetMeta>,
         excluded_enemy_slugs: &[String],
         rng: &mut dyn RngSource,
     ) -> Self {
@@ -388,6 +387,10 @@ impl RpgEngine {
             pet_display_name: pet_meta.display_name.clone(),
             pet_sprite_url: pet_meta.sprite_url.clone(),
             pet_atlas_version: pet_meta.atlas_version,
+            pet_cell_width: pet_meta.cell_width,
+            pet_cell_height: pet_meta.cell_height,
+            pet_columns: pet_meta.columns,
+            pet_rows: pet_meta.rows,
             equipment_bonuses,
             profile,
             pet_x: PET_SPAWN_X,
@@ -403,7 +406,7 @@ impl RpgEngine {
             next_drop_id: 1,
             seq: 1,
         };
-        engine.spawn_wave(discovered_pets, excluded_enemy_slugs, rng);
+        engine.spawn_wave(discovered_pets, pet_meta_cache, excluded_enemy_slugs, rng);
         engine
     }
 
@@ -456,18 +459,22 @@ impl RpgEngine {
         }
     }
 
-    /// Switches the active Pet mid-wave: returns the outgoing `PetState` for persistence
-    /// and initializes a fresh Wave at the incoming Pet's `current_wave`.
+    /// Switches the active Pet mid-wave: returns the outgoing `PetState` for persistence,
+    /// any unclaimed `PendingLootDrop` to auto-claim so no loot is lost, and a fresh Wave
+    /// snapshot at the incoming Pet's `current_wave`.
+    #[allow(clippy::too_many_arguments)]
     pub fn switch_pet(
         &mut self,
         mut incoming_pet: PetState,
         incoming_meta: &PetAssetMeta,
         incoming_bonuses: StatBonus,
         discovered_pets: &[DiscoveredPet],
+        pet_meta_cache: &HashMap<String, PetAssetMeta>,
         excluded_enemy_slugs: &[String],
         rng: &mut dyn RngSource,
-    ) -> (PetState, RpgSnapshot) {
+    ) -> (PetState, Option<PendingLootDrop>, RpgSnapshot) {
         let outgoing = self.pet_state.clone();
+        let auto_claimed_loot = self.pending_loot.take();
         incoming_pet.current_wave = incoming_pet.current_wave.max(1);
         let next_hp_max = (incoming_pet.hp_max + incoming_bonuses.hp_bonus).max(1);
         if incoming_pet.hp_current <= 0 || incoming_pet.hp_current > next_hp_max {
@@ -478,12 +485,24 @@ impl RpgEngine {
         self.pet_display_name = incoming_meta.display_name.clone();
         self.pet_sprite_url = incoming_meta.sprite_url.clone();
         self.pet_atlas_version = incoming_meta.atlas_version;
+        self.pet_cell_width = incoming_meta.cell_width;
+        self.pet_cell_height = incoming_meta.cell_height;
+        self.pet_columns = incoming_meta.columns;
+        self.pet_rows = incoming_meta.rows;
         self.equipment_bonuses = incoming_bonuses;
-        self.pending_loot = None;
 
-        self.spawn_wave(discovered_pets, excluded_enemy_slugs, rng);
-        let snapshot = self.snapshot_with_events(Vec::new());
-        (outgoing, snapshot)
+        self.spawn_wave(discovered_pets, pet_meta_cache, excluded_enemy_slugs, rng);
+        let mut events = Vec::new();
+        if let Some(ref loot) = auto_claimed_loot {
+            events.push(CombatEvent::LootClaimed {
+                drop_id: loot.drop_id,
+                item_id: loot.item_id.clone(),
+                item_name: loot.item_name.clone(),
+                auto_claimed: true,
+            });
+        }
+        let snapshot = self.snapshot_with_events(events);
+        (outgoing, auto_claimed_loot, snapshot)
     }
 
     /// Builds a fresh authoritative `RpgSnapshot` with a new monotonic `seq`.
@@ -540,9 +559,21 @@ impl RpgEngine {
         claimed
     }
 
+    /// Restores a claimed loot drop if persisting to SQLite fails so no item is lost.
+    pub fn restore_loot(&mut self, drop: PendingLootDrop) {
+        if self.pending_loot.is_none() {
+            self.pending_loot = Some(drop);
+            if matches!(self.phase, WavePhase::Victory { .. }) {
+                self.phase = WavePhase::LootWaiting;
+                self.pet_anim_state = RpgAnimState::LootWaiting;
+            }
+        }
+    }
+
     fn spawn_wave(
         &mut self,
         discovered_pets: &[DiscoveredPet],
+        pet_meta_cache: &HashMap<String, PetAssetMeta>,
         excluded_enemy_slugs: &[String],
         rng: &mut dyn RngSource,
     ) {
@@ -567,35 +598,61 @@ impl RpgEngine {
             let stagger = (idx as f64) * 0.06;
             let spawn_x = (ENEMY_SPAWN_X + stagger).min(0.96);
 
-            let (slug, display_name, sprite_url, atlas_version, is_shadow_clone) =
-                if eligible_packs.is_empty() {
-                    let shadow_name = if stats.is_boss {
-                        format!("Shadow {} Boss", self.pet_display_name)
-                    } else {
-                        format!("Shadow {}", self.pet_display_name)
-                    };
-                    (
-                        self.pet_state.pet_slug.clone(),
-                        shadow_name,
-                        self.pet_sprite_url.clone(),
-                        self.pet_atlas_version,
-                        true,
-                    )
+            let (
+                slug,
+                display_name,
+                sprite_url,
+                atlas_version,
+                cell_width,
+                cell_height,
+                columns,
+                rows,
+                is_shadow_clone,
+            ) = if eligible_packs.is_empty() {
+                let shadow_name = if stats.is_boss {
+                    format!("Shadow {} Boss", self.pet_display_name)
                 } else {
-                    let pick = eligible_packs[(rng.next_u64() as usize) % eligible_packs.len()];
-                    let name = if stats.is_boss {
-                        format!("Boss {}", pick.display_name)
-                    } else {
-                        pick.display_name.clone()
-                    };
-                    (
-                        pick.slug.clone(),
-                        name,
-                        format!("pet-asset://localhost/{}/{}", pick.slug, pick.sprite_file),
-                        pick.atlas_version,
-                        false,
-                    )
+                    format!("Shadow {}", self.pet_display_name)
                 };
+                (
+                    self.pet_state.pet_slug.clone(),
+                    shadow_name,
+                    self.pet_sprite_url.clone(),
+                    self.pet_atlas_version,
+                    self.pet_cell_width,
+                    self.pet_cell_height,
+                    self.pet_columns,
+                    self.pet_rows,
+                    true,
+                )
+            } else {
+                let pick = eligible_packs[(rng.next_u64() as usize) % eligible_packs.len()];
+                let name = if stats.is_boss {
+                    format!("Boss {}", pick.display_name)
+                } else {
+                    pick.display_name.clone()
+                };
+                let (cw, ch, cols, rows) = pet_meta_cache
+                    .get(&pick.slug)
+                    .map(|m| (m.cell_width, m.cell_height, m.columns, m.rows))
+                    .unwrap_or((
+                        DEFAULT_CELL_WIDTH,
+                        DEFAULT_CELL_HEIGHT,
+                        DEFAULT_COLUMNS,
+                        rows_for_atlas_version(pick.atlas_version),
+                    ));
+                (
+                    pick.slug.clone(),
+                    name,
+                    format!("pet-asset://localhost/{}/{}", pick.slug, pick.sprite_file),
+                    pick.atlas_version,
+                    cw,
+                    ch,
+                    cols,
+                    rows,
+                    false,
+                )
+            };
 
             self.enemies.push(RpgEnemyState {
                 id: (idx + 1) as u32,
@@ -603,6 +660,10 @@ impl RpgEngine {
                 display_name,
                 sprite_url,
                 atlas_version,
+                cell_width,
+                cell_height,
+                columns,
+                rows,
                 is_boss: stats.is_boss,
                 is_shadow_clone,
                 x: spawn_x,
@@ -628,11 +689,13 @@ impl RpgEngine {
     }
 
     /// Advances the Idle RPG combat simulation by 1 tick (500 ms at 2 Hz).
+    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         engagement_distance: f64,
         auto_advance_waves: bool,
         discovered_pets: &[DiscoveredPet],
+        pet_meta_cache: &HashMap<String, PetAssetMeta>,
         excluded_enemy_slugs: &[String],
         now_secs: i64,
         rng: &mut dyn RngSource,
@@ -684,7 +747,7 @@ impl RpgEngine {
                         previous_wave: prev_wave,
                         next_wave,
                     });
-                    self.spawn_wave(discovered_pets, excluded_enemy_slugs, rng);
+                    self.spawn_wave(discovered_pets, pet_meta_cache, excluded_enemy_slugs, rng);
                     persist_needed = true;
                     wave_snapshot = Some(self.snapshot_with_events(events.clone()));
                 }
@@ -713,7 +776,7 @@ impl RpgEngine {
                         wave: cleared_wave,
                         next_wave,
                     });
-                    self.spawn_wave(discovered_pets, excluded_enemy_slugs, rng);
+                    self.spawn_wave(discovered_pets, pet_meta_cache, excluded_enemy_slugs, rng);
                     persist_needed = true;
                     wave_snapshot = Some(self.snapshot_with_events(events.clone()));
                 }
@@ -1142,6 +1205,7 @@ mod tests {
         let mut rng = SplitMix64Rng::seeded(7);
         let default_only = vec![sample_discovered("default", "Tap Pet", true)];
         let default_meta = PetAssetMeta::default();
+        let empty_cache = HashMap::new();
 
         let engine = RpgEngine::new(
             sample_pet_state("default", 1),
@@ -1149,6 +1213,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &default_only,
+            &empty_cache,
             &[],
             &mut rng,
         );
@@ -1167,6 +1232,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &with_fox,
+            &empty_cache,
             &[],
             &mut rng,
         );
@@ -1180,6 +1246,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &with_fox,
+            &empty_cache,
             &["pixel-fox".to_string()],
             &mut rng,
         );
@@ -1191,6 +1258,7 @@ mod tests {
         let mut rng = SplitMix64Rng::seeded(11);
         let packs = vec![sample_discovered("default", "Tap Pet", true)];
         let default_meta = PetAssetMeta::default();
+        let empty_cache = HashMap::new();
 
         // Weak Pet on Wave 10 will lose quickly
         let mut pet = sample_pet_state("default", 10);
@@ -1205,6 +1273,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &packs,
+            &empty_cache,
             &[],
             &mut rng,
         );
@@ -1212,7 +1281,15 @@ mod tests {
         let mut saw_defeated_anim = 0;
         let mut stepped_back = false;
         for step in 0..80 {
-            let out = engine.tick(0.15, true, &packs, &[], 1_700_000_000 + step, &mut rng);
+            let out = engine.tick(
+                0.15,
+                true,
+                &packs,
+                &empty_cache,
+                &[],
+                1_700_000_000 + step,
+                &mut rng,
+            );
             if out.tick_diff.pet_anim_state == RpgAnimState::Defeated {
                 saw_defeated_anim += 1;
             }
@@ -1238,6 +1315,7 @@ mod tests {
     fn boss_clear_enters_loot_waiting_and_auto_claims_after_thirty_seconds() {
         let mut rng = SplitMix64Rng::seeded(55);
         let packs = vec![sample_discovered("default", "Tap Pet", true)];
+        let empty_cache = HashMap::new();
 
         // Overpowered Pet on Boss Wave 5 clears in 1 hit and gets 100% Boss loot drop
         let mut pet = sample_pet_state("default", 5);
@@ -1249,6 +1327,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &packs,
+            &empty_cache,
             &[],
             &mut rng,
         );
@@ -1258,7 +1337,15 @@ mod tests {
         let mut advanced_to_wave_6 = false;
 
         for step in 0..120 {
-            let out = engine.tick(0.15, true, &packs, &[], 1_700_000_000 + step, &mut rng);
+            let out = engine.tick(
+                0.15,
+                true,
+                &packs,
+                &empty_cache,
+                &[],
+                1_700_000_000 + step,
+                &mut rng,
+            );
             if out.tick_diff.pet_anim_state == RpgAnimState::LootWaiting {
                 saw_loot_waiting = true;
             }
@@ -1280,6 +1367,7 @@ mod tests {
     fn pending_loot_does_not_auto_claim_when_auto_advance_is_false_and_claims_explicitly() {
         let mut rng = SplitMix64Rng::seeded(55);
         let packs = vec![sample_discovered("default", "Tap Pet", true)];
+        let empty_cache = HashMap::new();
 
         // Overpowered Pet on Boss Wave 5 clears in 1 hit and gets 100% Boss loot drop
         let mut pet = sample_pet_state("default", 5);
@@ -1291,6 +1379,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &packs,
+            &empty_cache,
             &[],
             &mut rng,
         );
@@ -1298,7 +1387,15 @@ mod tests {
         let mut drop_id = None;
         let mut step = 0i64;
         while step < 30 {
-            let out = engine.tick(0.15, false, &packs, &[], 1_700_000_000 + step, &mut rng);
+            let out = engine.tick(
+                0.15,
+                false,
+                &packs,
+                &empty_cache,
+                &[],
+                1_700_000_000 + step,
+                &mut rng,
+            );
             step += 1;
             assert!(
                 out.claimed_equipment.is_empty(),
@@ -1313,7 +1410,15 @@ mod tests {
 
         // Advance 70+ ticks (> LOOT_AUTO_CLAIM_TICKS == 60) with auto_advance_waves == false
         for _ in 0..70 {
-            let out = engine.tick(0.15, false, &packs, &[], 1_700_000_000 + step, &mut rng);
+            let out = engine.tick(
+                0.15,
+                false,
+                &packs,
+                &empty_cache,
+                &[],
+                1_700_000_000 + step,
+                &mut rng,
+            );
             step += 1;
             assert!(
                 out.claimed_equipment.is_empty(),
@@ -1332,7 +1437,15 @@ mod tests {
 
         // Subsequent victory ticks complete and replay Wave 5 (since auto_advance_waves == false)
         for _ in 0..VICTORY_TICKS {
-            let _ = engine.tick(0.15, false, &packs, &[], 1_700_000_000 + step, &mut rng);
+            let _ = engine.tick(
+                0.15,
+                false,
+                &packs,
+                &empty_cache,
+                &[],
+                1_700_000_000 + step,
+                &mut rng,
+            );
             step += 1;
         }
         assert_eq!(engine.pet_state().current_wave, 5);
@@ -1345,6 +1458,7 @@ mod tests {
             sample_discovered("default", "Tap Pet", true),
             sample_discovered("pixel-fox", "Pixel Fox", true),
         ];
+        let empty_cache = HashMap::new();
 
         let default_meta = PetAssetMeta::default();
         let mut engine = RpgEngine::new(
@@ -1353,6 +1467,7 @@ mod tests {
             StatBonus::default(),
             sample_profile(),
             &packs,
+            &empty_cache,
             &[],
             &mut rng,
         );
@@ -1360,17 +1475,19 @@ mod tests {
 
         let incoming = sample_pet_state("pixel-fox", 8);
         let fox_meta = PetAssetMeta::from_discovered(&packs[1]);
-        let (outgoing, snapshot) = engine.switch_pet(
+        let (outgoing, claimed_loot, snapshot) = engine.switch_pet(
             incoming,
             &fox_meta,
             StatBonus::new(10, 2, 0, 0.0),
             &packs,
+            &empty_cache,
             &[],
             &mut rng,
         );
 
         assert_eq!(outgoing.pet_slug, "default");
         assert_eq!(outgoing.current_wave, 3);
+        assert!(claimed_loot.is_none());
         assert_eq!(snapshot.pet_slug, "pixel-fox");
         assert_eq!(snapshot.wave, 8);
         assert!(snapshot.seq > prev_seq);
@@ -1378,5 +1495,70 @@ mod tests {
         // Active pet is pixel-fox, so default is now eligible as enemy
         assert_eq!(snapshot.enemies[0].slug, "default");
         assert!(!snapshot.enemies[0].is_shadow_clone);
+    }
+
+    #[test]
+    fn mid_wave_pet_switch_auto_claims_pending_loot_instead_of_discarding() {
+        let mut rng = SplitMix64Rng::seeded(55);
+        let packs = vec![
+            sample_discovered("default", "Tap Pet", true),
+            sample_discovered("pixel-fox", "Pixel Fox", true),
+        ];
+        let empty_cache = HashMap::new();
+
+        // Boss Wave 5 with overpowered pet guarantees a pending loot drop
+        let mut pet = sample_pet_state("default", 5);
+        pet.base_attack = 999;
+        let default_meta = PetAssetMeta::default();
+        let mut engine = RpgEngine::new(
+            pet,
+            &default_meta,
+            StatBonus::default(),
+            sample_profile(),
+            &packs,
+            &empty_cache,
+            &[],
+            &mut rng,
+        );
+
+        for step in 0..30 {
+            let _ = engine.tick(
+                0.15,
+                false,
+                &packs,
+                &empty_cache,
+                &[],
+                1_700_000_000 + step,
+                &mut rng,
+            );
+            if engine.pending_loot().is_some() {
+                break;
+            }
+        }
+        let expected_loot = engine
+            .pending_loot()
+            .expect("expected Boss Wave 5 to leave pending loot")
+            .clone();
+
+        let fox_meta = PetAssetMeta::from_discovered(&packs[1]);
+        let (_outgoing, claimed_loot, snapshot) = engine.switch_pet(
+            sample_pet_state("pixel-fox", 1),
+            &fox_meta,
+            StatBonus::default(),
+            &packs,
+            &empty_cache,
+            &[],
+            &mut rng,
+        );
+
+        let claimed = claimed_loot.expect("expected switch_pet to auto-claim pending loot");
+        assert_eq!(claimed.drop_id, expected_loot.drop_id);
+        assert_eq!(claimed.item_id, expected_loot.item_id);
+        assert!(engine.pending_loot().is_none());
+        assert!(snapshot.events.iter().any(|e| matches!(
+            e,
+            CombatEvent::LootClaimed { drop_id, auto_claimed: true, .. }
+                if *drop_id == expected_loot.drop_id
+        )));
     }
 }

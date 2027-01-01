@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -92,10 +92,18 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         .sync_discovered_pets(discovered_inputs, now_secs)
         .await?;
 
-    // Update in-memory pet-asset:// catalog and sim discovered_pets_cache
+    // Update in-memory pet-asset:// catalog, parsed metadata cache, and sim discovered_pets_cache
     let entries: Vec<PetPackEntry> = scan.packs.iter().map(|p| p.to_pack_entry()).collect();
+    let meta_map: HashMap<String, PetAssetMeta> = scan
+        .packs
+        .iter()
+        .map(|p| (p.slug.clone(), p.to_asset_meta()))
+        .collect();
     if let Ok(mut guard) = state.pet_catalog.write() {
         *guard = entries;
+    }
+    if let Ok(mut guard) = state.pet_meta_cache.write() {
+        *guard = meta_map;
     }
     if let Ok(mut cache) = state.sim.discovered_pets_cache.write() {
         *cache = synced.clone();
@@ -113,12 +121,14 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         active_slug = fallback_slug;
         fell_back = true;
 
-        let mut updated = (*settings).clone();
-        updated.pet.active_pet_slug = active_slug.clone();
-        if let Err(err) = save_atomic(&state.settings_path, &updated) {
-            tracing::error!(%err, "Failed to save settings after active Pet fallback");
+        if let Ok(_lock) = state.settings_lock.lock() {
+            let mut updated = (*state.current_settings()).clone();
+            updated.pet.active_pet_slug = active_slug.clone();
+            if let Err(err) = save_atomic(&state.settings_path, &updated) {
+                tracing::error!(%err, "Failed to save settings after active Pet fallback");
+            }
+            let _ = state.settings_tx.send(std::sync::Arc::new(updated));
         }
-        let _ = state.settings_tx.send(std::sync::Arc::new(updated));
 
         state.enqueue_notification(
             NotificationCard::system(
@@ -188,10 +198,6 @@ pub fn spawn_pet_watcher(app: AppHandle) {
     let mut settings_rx = state.settings_tx.subscribe();
 
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = sync_catalog_once(&app).await {
-            tracing::error!(%err, "Initial Pet Pack catalog sync failed");
-        }
-
         let (fs_tx, mut fs_rx) = mpsc::channel::<()>(32);
         let mut watcher = match notify::recommended_watcher(move |res: notify::Result<Event>| {
             if res.is_ok() {

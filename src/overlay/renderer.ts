@@ -77,6 +77,9 @@ export class OverlayRenderer {
   private lastTickMs = 0;
   private visible = true;
   private lastHitRects: HitRect[] = [];
+  private lastPetLayoutRect: HitRect | null = null;
+  private lastCanvasWidth = 0;
+  private lastCanvasHeight = 0;
   private notificationHitRect: HitRect | null = null;
   private lootHitRect: HitRect | null = null;
   private activeLootDropId: number | null = null;
@@ -179,7 +182,6 @@ export class OverlayRenderer {
         this.reactionEndTimeMs = 0;
         break;
       case "wave":
-      case "react_to_notification":
         this.animationState = "waving";
         this.reactionEndTimeMs = nowMs + REACTION_DURATION_MS;
         break;
@@ -216,7 +218,7 @@ export class OverlayRenderer {
 
   public setNotificationHitRect(rect: HitRect | null): void {
     this.notificationHitRect = rect;
-    this.syncHitRects();
+    this.syncHitRects(false);
   }
 
   public getPetLayout(): {
@@ -267,14 +269,6 @@ export class OverlayRenderer {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-  }
-
-  public dispose(): void {
-    this.stop();
-    window.removeEventListener("resize", this.handleResize);
-    this.canvas.removeEventListener("click", this.handleClick);
-    this.canvas.removeEventListener("pointermove", this.handlePointerMove);
-    this.canvas.removeEventListener("pointerleave", this.handlePointerLeave);
   }
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
@@ -355,6 +349,11 @@ export class OverlayRenderer {
     this.lastTickMs = nowMs;
 
     if (!this.rpgActive) {
+      if (this.reactionEndTimeMs > 0 && nowMs >= this.reactionEndTimeMs) {
+        this.reactionEndTimeMs = 0;
+        this.animationState = "idle";
+      }
+
       const delta = this.companionTargetX - this.petXNormalized;
       if (Math.abs(delta) > 0.004) {
         const step = COMPANION_PATROL_SPEED_PER_SEC * dtSec;
@@ -369,12 +368,6 @@ export class OverlayRenderer {
             this.animationState = delta > 0 ? "running-right" : "running-left";
           }
         }
-      } else if (
-        this.reactionEndTimeMs > 0 &&
-        nowMs >= this.reactionEndTimeMs
-      ) {
-        this.animationState = "idle";
-        this.reactionEndTimeMs = 0;
       } else if (this.reactionEndTimeMs === 0) {
         const cursorActive =
           this.lastCursorX !== null &&
@@ -425,11 +418,24 @@ export class OverlayRenderer {
     });
   }
 
-  private syncHitRects(): void {
+  private syncHitRects(notifyPetLayout = true): void {
     const petRect = this.currentPetHitRect();
     const logicalWidth = this.canvas.clientWidth || window.innerWidth;
     const logicalHeight = this.canvas.clientHeight || window.innerHeight;
-    this.callbacks.onPetLayoutChanged?.(petRect, logicalWidth, logicalHeight);
+
+    if (notifyPetLayout) {
+      const layoutChanged =
+        this.lastPetLayoutRect === null ||
+        !hitRectsEqual([this.lastPetLayoutRect], [petRect]) ||
+        this.lastCanvasWidth !== logicalWidth ||
+        this.lastCanvasHeight !== logicalHeight;
+      if (layoutChanged) {
+        this.lastPetLayoutRect = petRect;
+        this.lastCanvasWidth = logicalWidth;
+        this.lastCanvasHeight = logicalHeight;
+        this.callbacks.onPetLayoutChanged?.(petRect, logicalWidth, logicalHeight);
+      }
+    }
 
     const nextRects = mergeOverlayHitRects(petRect, this.notificationHitRect);
     if (this.lootHitRect) {
@@ -597,28 +603,38 @@ export class OverlayRenderer {
     logicalHeight: number,
   ): void {
     const bossScaleBoost = enemy.isBoss ? 1.18 : 1.0;
+    const cachedImg = this.enemySprites.get(enemy.spriteUrl);
+    const useOwnSprite =
+      !enemy.isShadowClone &&
+      cachedImg !== undefined &&
+      cachedImg.complete &&
+      cachedImg.naturalWidth > 0;
+    const img = useOwnSprite ? cachedImg : this.spriteImage;
+
+    const enemyAtlas: SpriteAtlasConfig = useOwnSprite
+      ? {
+          atlasVersion: enemy.atlasVersion,
+          cellWidth: enemy.cellWidth,
+          cellHeight: enemy.cellHeight,
+          columns: enemy.columns,
+          rows: enemy.rows,
+        }
+      : {
+          atlasVersion: this.atlas.atlasVersion,
+          cellWidth: this.atlas.cellWidth,
+          cellHeight: this.atlas.cellHeight,
+          columns: this.atlas.columns,
+          rows: this.atlas.rows,
+        };
+
     const rect = computePetHitRect({
       canvasWidth: logicalWidth,
       canvasHeight: logicalHeight,
-      cellWidth: this.atlas.cellWidth,
-      cellHeight: this.atlas.cellHeight,
+      cellWidth: enemyAtlas.cellWidth,
+      cellHeight: enemyAtlas.cellHeight,
       spriteScale: this.spriteScale * bossScaleBoost,
       xNormalized: enemy.x,
     });
-
-    const cachedImg = this.enemySprites.get(enemy.spriteUrl);
-    const img =
-      enemy.isShadowClone || !cachedImg || !cachedImg.complete
-        ? this.spriteImage
-        : cachedImg;
-
-    const enemyAtlas: SpriteAtlasConfig = {
-      atlasVersion: enemy.atlasVersion,
-      cellWidth: this.atlas.cellWidth,
-      cellHeight: this.atlas.cellHeight,
-      columns: this.atlas.columns,
-      rows: enemy.atlasVersion === 2 ? 11 : 9,
-    };
 
     const animState = rpgAnimStateToSpriteState(enemy.animState);
     this.drawSprite(img, enemyAtlas, animState, frameIndex, rect, enemy.isShadowClone, !enemy.alive);
@@ -645,7 +661,7 @@ export class OverlayRenderer {
     isShadowClone: boolean,
     faded = false,
   ): void {
-    if (!image || !image.complete) {
+    if (!image || !image.complete || image.naturalWidth === 0) {
       return;
     }
     const src = getSpriteSourceRect(atlas, state, frameIndex);

@@ -34,6 +34,10 @@ export interface InterpolatedEnemy {
   displayName: string;
   spriteUrl: string;
   atlasVersion: AtlasVersion;
+  cellWidth: number;
+  cellHeight: number;
+  columns: number;
+  rows: number;
   isBoss: boolean;
   isShadowClone: boolean;
   x: number;
@@ -146,10 +150,6 @@ export class RpgInterpolator {
   private floatingTexts: FloatingCombatText[] = [];
   private nextFloatingId = 1;
 
-  public hasState(): boolean {
-    return this.latestSnapshotSeq !== null;
-  }
-
   public clear(): void {
     this.latestSnapshotSeq = null;
     this.latestSeq = 0;
@@ -247,6 +247,10 @@ export class RpgInterpolator {
       displayName: e.meta.display_name,
       spriteUrl: e.meta.sprite_url,
       atlasVersion: normalizeAtlasVersion(e.meta.atlas_version),
+      cellWidth: e.meta.cell_width,
+      cellHeight: e.meta.cell_height,
+      columns: e.meta.columns,
+      rows: e.meta.rows,
       isBoss: e.meta.is_boss,
       isShadowClone: e.meta.is_shadow_clone,
       x: lerp(e.prevX, e.targetX, alpha),

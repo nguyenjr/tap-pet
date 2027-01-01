@@ -96,6 +96,12 @@ pub async fn ensure_rpg_engine_ready(state: &AppState) -> Result<(), String> {
         *cache = discovered_pets.clone();
     }
 
+    let pet_meta_cache = state
+        .pet_meta_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
     let mut rpg_guard = state
         .sim
         .rpg
@@ -113,6 +119,7 @@ pub async fn ensure_rpg_engine_ready(state: &AppState) -> Result<(), String> {
             bonuses,
             profile,
             &discovered_pets,
+            &pet_meta_cache,
             &settings.rpg.excluded_enemy_slugs,
             &mut *rng,
         );
@@ -185,6 +192,12 @@ pub async fn switch_active_pet_in_rpg(
         .compute_pet_equipment_bonuses(incoming_meta.slug.clone())
         .await?;
 
+    let pet_meta_cache = state
+        .pet_meta_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
     let switch_result = {
         let mut rpg_guard = state
             .sim
@@ -202,6 +215,7 @@ pub async fn switch_active_pet_in_rpg(
                 incoming_meta,
                 incoming_bonuses,
                 discovered,
+                &pet_meta_cache,
                 excluded_enemy_slugs,
                 &mut *rng,
             ))
@@ -210,7 +224,22 @@ pub async fn switch_active_pet_in_rpg(
         }
     };
 
-    if let Some((outgoing_state, snapshot)) = switch_result {
+    if let Some((outgoing_state, claimed_loot, snapshot)) = switch_result {
+        if let Some(loot) = claimed_loot {
+            if let Err(err) = state
+                .db
+                .add_inventory_item(
+                    loot.item_id,
+                    loot.item_type,
+                    loot.item_name,
+                    loot.bonuses,
+                    now_secs,
+                )
+                .await
+            {
+                tracing::warn!(%err, "Failed to persist auto-claimed loot on Pet switch");
+            }
+        }
         if let Err(err) = state.db.save_pet_state(outgoing_state).await {
             tracing::warn!(%err, "Failed to persist outgoing PetState on Pet switch");
         }
@@ -306,6 +335,11 @@ pub fn spawn_sim_loop(app: AppHandle) {
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            let pet_meta_cache = state
+                .pet_meta_cache
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
             let now_secs = now_ms / 1_000;
 
             let (tick_output, snapshot_for_persist) = {
@@ -322,6 +356,7 @@ pub fn spawn_sim_loop(app: AppHandle) {
                     d_engage,
                     settings.rpg.auto_advance_waves,
                     &discovered_pets,
+                    &pet_meta_cache,
                     &settings.rpg.excluded_enemy_slugs,
                     now_secs,
                     &mut *rng,

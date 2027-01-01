@@ -439,7 +439,7 @@ impl IdleProbe for Win32IdleProbe {
 #[cfg(windows)]
 mod win32_impl {
     use std::ffi::c_void;
-    use std::mem::{size_of, MaybeUninit};
+    use std::mem::size_of;
     use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread;
@@ -450,7 +450,8 @@ mod win32_impl {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::{
         GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
-        RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+        RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
+        RIM_TYPEMOUSE,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -505,22 +506,24 @@ mod win32_impl {
                 let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CallbackState;
                 if !state_ptr.is_null() {
                     let state = &mut *state_ptr;
-                    let mut raw_buf = MaybeUninit::<RAWINPUT>::uninit();
+                    let mut raw = RAWINPUT::default();
                     let mut size = size_of::<RAWINPUT>() as u32;
                     let written = GetRawInputData(
                         HRAWINPUT(lparam.0 as *mut c_void),
                         RID_INPUT,
-                        Some(raw_buf.as_mut_ptr() as *mut c_void),
+                        Some(&mut raw as *mut RAWINPUT as *mut c_void),
                         &mut size,
                         size_of::<RAWINPUTHEADER>() as u32,
                     );
 
                     if written != u32::MAX && (written as usize) >= size_of::<RAWINPUTHEADER>() {
-                        let raw = raw_buf.assume_init_ref();
                         let config = state.counters.read_config();
                         let now_ms = SystemClock.now_ms();
 
-                        if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+                        if raw.header.dwType == RIM_TYPEKEYBOARD.0
+                            && (written as usize)
+                                >= size_of::<RAWINPUTHEADER>() + size_of::<RAWKEYBOARD>()
+                        {
                             let vkey = raw.data.keyboard.VKey;
                             let is_break = (raw.data.keyboard.Flags & (RI_KEY_BREAK as u16)) != 0;
                             let event = if is_break {
@@ -533,7 +536,10 @@ mod win32_impl {
                             };
                             let counted = state.rate_limiter.process(event, now_ms, config);
                             state.counters.record_counted(counted, now_ms);
-                        } else if raw.header.dwType == RIM_TYPEMOUSE.0 {
+                        } else if raw.header.dwType == RIM_TYPEMOUSE.0
+                            && (written as usize)
+                                >= size_of::<RAWINPUTHEADER>() + size_of::<RAWMOUSE>()
+                        {
                             let button_flags = raw.data.mouse.Anonymous.Anonymous.usButtonFlags;
                             let clicks = count_mouse_down_buttons(button_flags);
                             if clicks > 0 {

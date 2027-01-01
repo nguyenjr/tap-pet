@@ -17,7 +17,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
 
-use crate::assets::watcher::spawn_pet_watcher;
+use crate::assets::watcher::{spawn_pet_watcher, sync_catalog_once};
 use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
     apply_and_broadcast_settings_patch, bootstrap_state, claim_loot, delete_reminder,
@@ -330,9 +330,7 @@ pub fn run() {
             tracing::info!("Starting Tap Pet");
 
             let mut load_outcome = load_or_recover(&settings_path, SystemClock.now_secs())?;
-            if load_outcome.settings.rpg.start_in_rpg_mode {
-                load_outcome.settings.rpg.rpg_active = true;
-            }
+            load_outcome.settings.rpg.rpg_active = load_outcome.settings.rpg.start_in_rpg_mode;
             let db = DbActorHandle::spawn_file(db_path)?;
             let raw_input = match RawInputHandle::spawn(&load_outcome.settings.input_tracking) {
                 Ok(handle) => handle,
@@ -360,6 +358,12 @@ pub fn run() {
             }));
 
             setup_system_tray(app.handle())?;
+
+            // Complete initial Pet Pack catalog sync before showing the Overlay or starting
+            // the simulation loop so `discovered_pets` and `active_pet_meta` are ready.
+            if let Err(err) = tauri::async_runtime::block_on(sync_catalog_once(app.handle())) {
+                tracing::error!(%err, "Initial Pet Pack catalog sync failed");
+            }
 
             if let Some(overlay_window) = app.get_webview_window("overlay") {
                 if let Some(hwnd_raw) = window_hwnd_raw(&overlay_window) {

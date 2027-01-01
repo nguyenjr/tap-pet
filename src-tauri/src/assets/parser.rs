@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,60 @@ impl std::fmt::Display for ParsePackError {
 pub struct ScanResult {
     pub packs: Vec<ParsedPetPack>,
     pub warnings: Vec<String>,
+}
+
+/// Reads `(width, height)` directly from PNG (IHDR) or WebP (VP8 / VP8L / VP8X) file headers
+/// without decoding pixel data or requiring an external image codec crate.
+pub fn read_sprite_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 30];
+    let mut read_len = 0usize;
+    while read_len < buf.len() {
+        let n = file.read(&mut buf[read_len..]).ok()?;
+        if n == 0 {
+            break;
+        }
+        read_len += n;
+    }
+
+    // PNG: 8-byte signature + 4-byte length + "IHDR" + 4-byte width + 4-byte height
+    if read_len >= 24
+        && &buf[0..8] == b"\x89PNG\r\n\x1a\n"
+        && &buf[12..16] == b"IHDR"
+    {
+        let w = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
+        let h = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+
+    // WebP: RIFF....WEBP followed by VP8 / VP8L / VP8X chunk
+    if read_len >= 25 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WEBP" {
+        match &buf[12..16] {
+            b"VP8 " if read_len >= 30 && buf[23] == 0x9d && buf[24] == 0x01 && buf[25] == 0x2a => {
+                let w = u32::from(u16::from_le_bytes([buf[26], buf[27]]) & 0x3FFF);
+                let h = u32::from(u16::from_le_bytes([buf[28], buf[29]]) & 0x3FFF);
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8L" if buf[20] == 0x2f => {
+                let bits = u32::from_le_bytes([buf[21], buf[22], buf[23], buf[24]]);
+                let w = (bits & 0x3FFF) + 1;
+                let h = ((bits >> 14) & 0x3FFF) + 1;
+                return Some((w, h));
+            }
+            b"VP8X" if read_len >= 30 => {
+                let w =
+                    (u32::from(buf[24]) | (u32::from(buf[25]) << 8) | (u32::from(buf[26]) << 16))
+                        + 1;
+                let h =
+                    (u32::from(buf[27]) | (u32::from(buf[28]) << 8) | (u32::from(buf[29]) << 16))
+                        + 1;
+                return Some((w, h));
+            }
+            _ => {}
+        }
+    }
+
+    None
 }
 
 /// Pure helper that detects `atlas_version` (1 = 8×9, 2 = 8×11) from spritesheet dimensions.
@@ -255,7 +310,7 @@ pub fn parse_pet_pack_dir(dir: &Path) -> Result<ParsedPetPack, ParsePackError> {
     } else if let Some(r) = explicit_rows {
         let version = if r >= 11 { 2 } else { 1 };
         (version, explicit_cols.unwrap_or(DEFAULT_COLUMNS), r)
-    } else if let Ok((w, h)) = image::image_dimensions(&sprite_path) {
+    } else if let Some((w, h)) = read_sprite_dimensions(&sprite_path) {
         let (v, detected_cols, detected_rows) = detect_atlas_version(w, h, cell_width, cell_height);
         (v, explicit_cols.unwrap_or(detected_cols), detected_rows)
     } else {
@@ -437,12 +492,50 @@ fn copy_if_different(src: &Path, dst: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{ImageBuffer, Rgba};
     use tempfile::tempdir;
 
     fn write_test_png(path: &Path, width: u32, height: u32) {
-        let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(width, height);
-        img.save(path).unwrap();
+        let mut header = Vec::with_capacity(24);
+        header.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        header.extend_from_slice(&13u32.to_be_bytes());
+        header.extend_from_slice(b"IHDR");
+        header.extend_from_slice(&width.to_be_bytes());
+        header.extend_from_slice(&height.to_be_bytes());
+        fs::write(path, header).unwrap();
+    }
+
+    #[test]
+    fn reads_png_and_webp_dimensions_from_headers() {
+        let tmp = tempdir().unwrap();
+
+        let png_path = tmp.path().join("sheet.png");
+        write_test_png(&png_path, 1536, 2288);
+        assert_eq!(read_sprite_dimensions(&png_path), Some((1536, 2288)));
+
+        // VP8L lossless WebP: 1536 x 1872
+        let vp8l_path = tmp.path().join("lossless.webp");
+        let mut vp8l = vec![0u8; 25];
+        vp8l[0..4].copy_from_slice(b"RIFF");
+        vp8l[8..12].copy_from_slice(b"WEBP");
+        vp8l[12..16].copy_from_slice(b"VP8L");
+        vp8l[20] = 0x2f;
+        let bits = (1536u32 - 1) | ((1872u32 - 1) << 14);
+        vp8l[21..25].copy_from_slice(&bits.to_le_bytes());
+        fs::write(&vp8l_path, vp8l).unwrap();
+        assert_eq!(read_sprite_dimensions(&vp8l_path), Some((1536, 1872)));
+
+        // VP8X extended WebP: 1536 x 2288
+        let vp8x_path = tmp.path().join("extended.webp");
+        let mut vp8x = vec![0u8; 30];
+        vp8x[0..4].copy_from_slice(b"RIFF");
+        vp8x[8..12].copy_from_slice(b"WEBP");
+        vp8x[12..16].copy_from_slice(b"VP8X");
+        let w_m1 = 1536u32 - 1;
+        let h_m1 = 2288u32 - 1;
+        vp8x[24..27].copy_from_slice(&w_m1.to_le_bytes()[0..3]);
+        vp8x[27..30].copy_from_slice(&h_m1.to_le_bytes()[0..3]);
+        fs::write(&vp8x_path, vp8x).unwrap();
+        assert_eq!(read_sprite_dimensions(&vp8x_path), Some((1536, 2288)));
     }
 
     #[test]
