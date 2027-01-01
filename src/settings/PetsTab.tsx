@@ -1,3 +1,4 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { useMemo, useState } from "react";
 import type {
   AppSettings,
@@ -73,8 +74,8 @@ export function PetsTab({
   const weapons = inventory.filter((i) => i.item_type === "weapon");
   const charms = inventory.filter((i) => i.item_type === "charm");
 
-  const handleAddWatchDir = async () => {
-    const trimmed = newWatchDir.trim();
+  const handleAddWatchDir = async (overridePath?: string) => {
+    const trimmed = (overridePath ?? newWatchDir).trim();
     if (!trimmed) return;
     const existing = settings.pet.watch_directories;
     if (!existing.includes(trimmed)) {
@@ -82,7 +83,20 @@ export function PetsTab({
         pet: { watch_directories: [...existing, trimmed] },
       });
     }
-    setNewWatchDir("");
+    if (!overridePath) {
+      setNewWatchDir("");
+    }
+  };
+
+  const handleBrowseWatchDir = async () => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "Select Pet Pack Watch Directory",
+    });
+    if (typeof selected === "string" && selected.trim()) {
+      await handleAddWatchDir(selected);
+    }
   };
 
   const handleRemoveWatchDir = async (dir: string) => {
@@ -274,6 +288,13 @@ export function PetsTab({
             value={newWatchDir}
             onChange={(e) => setNewWatchDir(e.target.value)}
           />
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void handleBrowseWatchDir()}
+          >
+            Browse…
+          </button>
           <button
             type="button"
             className="btn"

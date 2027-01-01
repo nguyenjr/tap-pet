@@ -67,6 +67,8 @@ export type MonitorOption = { id: string, is_primary: boolean, width: number, he
 
 export type OverlayVisibilityEvent = { visible: boolean, reason: string, };
 
+export type OverlayCursorEvent = { x: number, y: number, };
+
 export type NotificationSource = "reminder" | "rpg_milestone" | "action_center" | "system";
 
 export type NotificationCard = { card_id: string, source: NotificationSource, title: string, body: string | null, app_name: string | null, };

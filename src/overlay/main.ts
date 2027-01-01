@@ -9,6 +9,7 @@ import type {
   InputPulseEvent,
   NotificationCard,
   NotificationExpireEvent,
+  OverlayCursorEvent,
   OverlayVisibilityEvent,
   PetAssetMeta,
   RpgSnapshot,
@@ -187,6 +188,10 @@ async function initOverlay(): Promise<void> {
     } else if (event.payload.visible && notificationStore.getActive()) {
       renderActiveNotification(false);
     }
+  });
+
+  await listen<OverlayCursorEvent>("overlay:cursor", (event) => {
+    renderer?.applyCursorPosition(event.payload.x, event.payload.y);
   });
 
   await listen<NotificationCard>("notification:show", (event) => {

@@ -201,6 +201,12 @@ export class OverlayRenderer {
     }
   }
 
+  public applyCursorPosition(x: number, y: number): void {
+    this.lastCursorX = x;
+    this.lastCursorY = y;
+    this.lastCursorMoveMs = performance.now();
+  }
+
   public setNotificationHitRect(rect: HitRect | null): void {
     this.notificationHitRect = rect;
     this.syncHitRects();

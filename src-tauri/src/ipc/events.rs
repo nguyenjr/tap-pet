@@ -2,10 +2,11 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::queries::DiscoveredPet;
 use crate::ipc::types::{
-    InputPulseEvent, NotificationCard, NotificationExpireEvent, OverlayVisibilityEvent,
-    PetAssetMeta, COMPANION_ACTION_EVENT, INPUT_PULSE_EVENT, NOTIFICATION_EXPIRE_EVENT,
-    NOTIFICATION_SHOW_EVENT, OVERLAY_VISIBILITY_EVENT, PETS_CATALOG_UPDATED_EVENT,
-    PET_ACTIVE_CHANGED_EVENT, RPG_SNAPSHOT_EVENT, RPG_TICK_EVENT, SETTINGS_UPDATED_EVENT,
+    InputPulseEvent, NotificationCard, NotificationExpireEvent, OverlayCursorEvent,
+    OverlayVisibilityEvent, PetAssetMeta, COMPANION_ACTION_EVENT, INPUT_PULSE_EVENT,
+    NOTIFICATION_EXPIRE_EVENT, NOTIFICATION_SHOW_EVENT, OVERLAY_CURSOR_EVENT,
+    OVERLAY_VISIBILITY_EVENT, PETS_CATALOG_UPDATED_EVENT, PET_ACTIVE_CHANGED_EVENT,
+    RPG_SNAPSHOT_EVENT, RPG_TICK_EVENT, SETTINGS_UPDATED_EVENT,
 };
 use crate::settings::AppSettings;
 use crate::sim::companion::CompanionAction;
@@ -18,6 +19,13 @@ pub fn emit_overlay_visibility(app: &AppHandle, visible: bool, reason: impl Into
     };
     if let Err(err) = app.emit(OVERLAY_VISIBILITY_EVENT, payload) {
         tracing::warn!(%err, "Failed to emit overlay:visibility event");
+    }
+}
+
+pub fn emit_overlay_cursor(app: &AppHandle, x: f64, y: f64) {
+    let payload = OverlayCursorEvent { x, y };
+    if let Err(err) = app.emit(OVERLAY_CURSOR_EVENT, payload) {
+        tracing::warn!(%err, "Failed to emit overlay:cursor event");
     }
 }
 

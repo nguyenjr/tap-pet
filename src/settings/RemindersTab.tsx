@@ -8,6 +8,10 @@ import type {
   ScheduleType,
 } from "../types/ipc.generated";
 import type { PatchSettingsFn } from "./types";
+import {
+  buildReminderInput,
+  epochSecsToDateTimeLocal,
+} from "./reminderForm";
 
 interface RemindersTabProps {
   settings: AppSettings;
@@ -49,6 +53,10 @@ function detectLocalTimezone(): string {
   }
 }
 
+function defaultOnceDateTime(): string {
+  return epochSecsToDateTimeLocal(Math.floor(Date.now() / 1000) + 15 * 60);
+}
+
 export function RemindersTab({
   settings,
   reminders,
@@ -58,12 +66,15 @@ export function RemindersTab({
   refreshReminders,
   onError,
 }: RemindersTabProps) {
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingEnabled, setEditingEnabled] = useState(true);
   const [remTitle, setRemTitle] = useState("");
   const [remBody, setRemBody] = useState("");
   const [remType, setRemType] = useState<ScheduleType>("interval");
   const [remIntervalMins, setRemIntervalMins] = useState(30);
   const [remCronExpr, setRemCronExpr] = useState("09:00");
   const [remTimezone, setRemTimezone] = useState(detectLocalTimezone);
+  const [remOnceDateTime, setRemOnceDateTime] = useState(defaultOnceDateTime);
   const [ignoredAppsInput, setIgnoredAppsInput] = useState(
     settings.notifications.ignored_apps.join(", "),
   );
@@ -79,31 +90,60 @@ export function RemindersTab({
     : actionCenterStatus;
   const acBadge = actionCenterBadge(effectiveActionCenterStatus);
 
-  const handleCreateReminder = async (e: React.FormEvent) => {
+  const resetReminderForm = () => {
+    setEditingId(null);
+    setEditingEnabled(true);
+    setRemTitle("");
+    setRemBody("");
+    setRemType("interval");
+    setRemIntervalMins(30);
+    setRemCronExpr("09:00");
+    setRemTimezone(detectLocalTimezone());
+    setRemOnceDateTime(defaultOnceDateTime());
+  };
+
+  const handleStartEditReminder = (r: ReminderRecord) => {
+    setEditingId(r.id);
+    setEditingEnabled(r.is_enabled);
+    setRemTitle(r.title);
+    setRemBody(r.body ?? "");
+    setRemType(r.schedule_type);
+    setRemIntervalMins(
+      r.interval_secs ? Math.max(1, Math.round(r.interval_secs / 60)) : 30,
+    );
+    setRemCronExpr(r.schedule_expr ?? "09:00");
+    setRemTimezone(r.timezone ?? detectLocalTimezone());
+    setRemOnceDateTime(
+      r.schedule_type === "once"
+        ? epochSecsToDateTimeLocal(r.next_fire_at)
+        : defaultOnceDateTime(),
+    );
+    onError(null);
+  };
+
+  const handleSaveReminder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!remTitle.trim()) return;
-    const input: ReminderInput = {
-      id: null,
-      title: remTitle.trim(),
-      body: remBody.trim() ? remBody.trim() : null,
-      schedule_type: remType,
-      schedule_expr: remType === "daily_cron" ? remCronExpr.trim() : null,
-      timezone:
-        remType === "daily_cron" && remTimezone.trim()
-          ? remTimezone.trim()
-          : null,
-      interval_secs:
-        remType === "interval" ? Math.max(60, remIntervalMins * 60) : null,
-      next_fire_at:
-        remType === "once"
-          ? Math.floor(Date.now() / 1000) + Math.max(60, remIntervalMins * 60)
-          : null,
-      is_enabled: true,
-    };
+    const built = buildReminderInput(
+      {
+        editingId,
+        title: remTitle,
+        body: remBody,
+        scheduleType: remType,
+        intervalMins: remIntervalMins,
+        cronExpr: remCronExpr,
+        timezone: remTimezone,
+        onceDateTime: remOnceDateTime,
+        isEnabled: editingId === null ? true : editingEnabled,
+      },
+      Math.floor(Date.now() / 1000),
+    );
+    if (!built.ok) {
+      onError(built.error);
+      return;
+    }
     try {
-      await invoke("upsert_reminder", { reminder: input });
-      setRemTitle("");
-      setRemBody("");
+      await invoke("upsert_reminder", { reminder: built.input });
+      resetReminderForm();
       await refreshReminders();
       onError(null);
     } catch (err) {
@@ -316,7 +356,7 @@ export function RemindersTab({
       <section className="card">
         <h2>Custom Reminders</h2>
         <form
-          onSubmit={(e) => void handleCreateReminder(e)}
+          onSubmit={(e) => void handleSaveReminder(e)}
           style={{ marginBottom: 14 }}
         >
           <div className="grid-2" style={{ marginBottom: 8 }}>
@@ -349,7 +389,7 @@ export function RemindersTab({
                 onChange={(e) => setRemType(e.target.value as ScheduleType)}
               >
                 <option value="interval">Repeating Interval</option>
-                <option value="once">One-Time (from now)</option>
+                <option value="once">One-Time (Date &amp; Time)</option>
                 <option value="daily_cron">Daily Time / Cron</option>
               </select>
             </div>
@@ -375,6 +415,17 @@ export function RemindersTab({
                   />
                 </div>
               </>
+            ) : remType === "once" ? (
+              <div className="field">
+                <label htmlFor="rem-once-dt">Date &amp; Time</label>
+                <input
+                  id="rem-once-dt"
+                  type="datetime-local"
+                  value={remOnceDateTime}
+                  onChange={(e) => setRemOnceDateTime(e.target.value)}
+                  required
+                />
+              </div>
             ) : (
               <div className="field">
                 <label htmlFor="rem-mins">Minutes</label>
@@ -392,9 +443,20 @@ export function RemindersTab({
               </div>
             )}
           </div>
-          <button type="submit" className="btn btn-primary">
-            Add Custom Reminder
-          </button>
+          <div className="row-inline">
+            <button type="submit" className="btn btn-primary">
+              {editingId === null ? "Add Custom Reminder" : "Save Changes"}
+            </button>
+            {editingId !== null && (
+              <button
+                type="button"
+                className="btn"
+                onClick={resetReminderForm}
+              >
+                Cancel Edit
+              </button>
+            )}
+          </div>
         </form>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -410,6 +472,9 @@ export function RemindersTab({
                   {r.body && <div className="toggle-desc">{r.body}</div>}
                   <div className="toggle-desc">
                     {r.schedule_type}
+                    {r.schedule_type === "once"
+                      ? ` · ${new Date(r.next_fire_at * 1000).toLocaleString()}`
+                      : ""}
                     {r.interval_secs
                       ? ` · every ${Math.round(r.interval_secs / 60)}m`
                       : ""}
@@ -423,6 +488,13 @@ export function RemindersTab({
                     checked={r.is_enabled}
                     onChange={() => void handleToggleReminder(r)}
                   />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => handleStartEditReminder(r)}
+                  >
+                    Edit
+                  </button>
                   <button
                     type="button"
                     className="btn btn-danger"
