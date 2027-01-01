@@ -1,14 +1,69 @@
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppSettings,
   DiscoveredPet,
   EquippedItem,
+  ImportPetPackResult,
   InventoryItem,
   PetState,
   RpgProfile,
 } from "../types/ipc.generated";
 import { type PatchSettingsFn, xpForNextLevel } from "./types";
+
+const THUMB_CELL_W = 192;
+const THUMB_CELL_H = 208;
+
+function PetThumbnail({ pet }: { pet: DiscoveredPet }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !pet.is_available) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (cancelled) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        img,
+        0,
+        0,
+        THUMB_CELL_W,
+        THUMB_CELL_H,
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      );
+    };
+    img.src = `pet-asset://localhost/${pet.slug}/${pet.sprite_file}`;
+    return () => {
+      cancelled = true;
+    };
+  }, [pet.slug, pet.sprite_file, pet.is_available]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={48}
+      height={52}
+      style={{
+        width: 48,
+        height: 52,
+        borderRadius: 6,
+        background: "rgba(255, 255, 255, 0.04)",
+        flexShrink: 0,
+      }}
+    />
+  );
+}
 
 interface PetsTabProps {
   settings: AppSettings;
@@ -34,6 +89,13 @@ export function PetsTab({
   onEquip,
 }: PetsTabProps) {
   const [newWatchDir, setNewWatchDir] = useState("");
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    sourceDir: string;
+    slug: string;
+    displayName: string;
+  } | null>(null);
 
   const activeEquippedWeapon = useMemo(() => {
     if (!activePetState) return "";
@@ -96,6 +158,43 @@ export function PetsTab({
     });
     if (typeof selected === "string" && selected.trim()) {
       await handleAddWatchDir(selected);
+    }
+  };
+
+  const runPetPackImport = async (sourceDir: string, overwrite: boolean) => {
+    setImportError(null);
+    setImportMessage(null);
+    try {
+      const res = await invoke<ImportPetPackResult>("import_pet_pack", {
+        sourceDir,
+        overwrite,
+      });
+      if (res.status === "needs_overwrite") {
+        setPendingOverwrite({
+          sourceDir,
+          slug: res.slug,
+          displayName: res.display_name,
+        });
+      } else {
+        setPendingOverwrite(null);
+        setImportMessage(
+          `Imported "${res.display_name}" (${res.slug}) into ${res.target_dir ?? "watch folder"}.`,
+        );
+      }
+    } catch (err) {
+      setPendingOverwrite(null);
+      setImportError(String(err));
+    }
+  };
+
+  const handleImportPetPack = async () => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "Select Pet Pack Folder (containing pet.json)",
+    });
+    if (typeof selected === "string" && selected.trim()) {
+      await runPetPackImport(selected, false);
     }
   };
 
@@ -235,7 +334,64 @@ export function PetsTab({
       </section>
 
       <section className="card">
-        <h2>Discovered Pet Packs</h2>
+        <div
+          className="row-inline"
+          style={{ justifyContent: "space-between", marginBottom: 12 }}
+        >
+          <h2 style={{ margin: 0 }}>Discovered Pet Packs</h2>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void handleImportPetPack()}
+          >
+            Import Pet Pack…
+          </button>
+        </div>
+
+        {pendingOverwrite && (
+          <div className="banner banner-error" style={{ marginBottom: 12 }}>
+            <div>
+              A Pet Pack with slug <code>{pendingOverwrite.slug}</code> (
+              {pendingOverwrite.displayName}) already exists. Overwrite it?
+            </div>
+            <div className="row-inline" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() =>
+                  void runPetPackImport(pendingOverwrite.sourceDir, true)
+                }
+              >
+                Overwrite
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setPendingOverwrite(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+        {importError && (
+          <div className="banner banner-error" style={{ marginBottom: 12 }}>
+            {importError}
+          </div>
+        )}
+        {importMessage && (
+          <div
+            className="banner"
+            style={{
+              marginBottom: 12,
+              background: "rgba(46, 204, 113, 0.14)",
+              borderColor: "rgba(46, 204, 113, 0.35)",
+            }}
+          >
+            {importMessage}
+          </div>
+        )}
+
         <div className="pet-roster">
           {pets.map((pet) => {
             const isActive = pet.slug === settings.pet.active_pet_slug;
@@ -244,22 +400,28 @@ export function PetsTab({
                 key={pet.slug}
                 className={`pet-card ${isActive ? "active" : ""}`}
               >
-                <div
-                  className="row-inline"
-                  style={{ justifyContent: "space-between" }}
-                >
-                  <strong>{pet.display_name}</strong>
-                  <span
-                    className={
-                      pet.is_available ? "badge badge-ok" : "badge badge-warn"
-                    }
-                  >
-                    {pet.is_available ? "Available" : "Missing"}
-                  </span>
+                <div className="row-inline" style={{ gap: 10 }}>
+                  <PetThumbnail pet={pet} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      className="row-inline"
+                      style={{ justifyContent: "space-between" }}
+                    >
+                      <strong>{pet.display_name}</strong>
+                      <span
+                        className={
+                          pet.is_available ? "badge badge-ok" : "badge badge-warn"
+                        }
+                      >
+                        {pet.is_available ? "Available" : "Missing"}
+                      </span>
+                    </div>
+                    <span className="toggle-desc">
+                      {pet.slug} · v{pet.atlas_version}
+                      {pet.kind ? ` · ${pet.kind}` : ""}
+                    </span>
+                  </div>
                 </div>
-                <span className="toggle-desc">
-                  slug: {pet.slug} · atlas v{pet.atlas_version}
-                </span>
                 <button
                   type="button"
                   className={`btn ${isActive ? "btn-primary" : ""}`}

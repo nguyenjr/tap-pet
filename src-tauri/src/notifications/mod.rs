@@ -120,6 +120,12 @@ struct ActiveNotification {
     expires_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnoozedNotification {
+    card: NotificationCard,
+    fire_at_ms: i64,
+}
+
 /// Output produced by a single `NotificationQueue::tick` evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueueTickEvents {
@@ -137,6 +143,7 @@ pub struct NotificationQueue {
     active: Option<ActiveNotification>,
     high_priority: VecDeque<QueuedNotification>,
     low_priority: VecDeque<QueuedNotification>,
+    snoozed: Vec<SnoozedNotification>,
 }
 
 impl NotificationQueue {
@@ -193,6 +200,26 @@ impl NotificationQueue {
         false
     }
 
+    /// Dismisses an active `Reminder` card and schedules a one-shot in-memory deferral
+    /// after `delay_ms`. Returns `true` when snoozed; returns `false` if no matching
+    /// reminder card is active.
+    pub fn snooze_active(&mut self, card_id: &str, delay_ms: i64, now_ms: i64) -> bool {
+        let Some(ref active) = self.active else {
+            return false;
+        };
+        if active.card.card_id != card_id || active.card.source != NotificationSource::Reminder {
+            return false;
+        }
+        let mut snoozed_card = active.card.clone();
+        snoozed_card.card_id = format!("{card_id}-snooze-{now_ms}");
+        self.active = None;
+        self.snoozed.push(SnoozedNotification {
+            card: snoozed_card,
+            fire_at_ms: now_ms.saturating_add(delay_ms.max(1_000)),
+        });
+        true
+    }
+
     fn is_eligible(entry: &QueuedNotification, now_ms: i64, idle_ms: u64, respect_typing_pause: bool) -> bool {
         if !respect_typing_pause {
             return true;
@@ -212,6 +239,22 @@ impl NotificationQueue {
         card_duration_secs: u32,
     ) -> QueueTickEvents {
         let mut events = QueueTickEvents::default();
+
+        // Release any due snoozed reminders back into the normal priority queue so they
+        // obey the 3-second typing-pause gate and 60-second max deferral cap.
+        let mut remaining_snoozed = Vec::with_capacity(self.snoozed.len());
+        let mut due_snoozed = Vec::new();
+        for item in self.snoozed.drain(..) {
+            if now_ms >= item.fire_at_ms {
+                due_snoozed.push(item);
+            } else {
+                remaining_snoozed.push(item);
+            }
+        }
+        self.snoozed = remaining_snoozed;
+        for item in due_snoozed {
+            self.enqueue(item.card, now_ms);
+        }
 
         if let Some(ref active) = self.active {
             if now_ms >= active.expires_at_ms {
@@ -428,5 +471,41 @@ mod tests {
         assert!(should_log_notification(NotificationSource::Reminder, false));
         assert!(should_log_notification(NotificationSource::RpgMilestone, false));
         assert!(should_log_notification(NotificationSource::System, false));
+    }
+
+    #[test]
+    fn snooze_defers_active_reminder_and_obeys_typing_pause_on_refire() {
+        let mut queue = NotificationQueue::new();
+
+        // Non-reminder card cannot be snoozed
+        queue.enqueue(
+            make_card("ac-1", NotificationSource::ActionCenter, Some("Slack")),
+            1_000,
+        );
+        let ev0 = queue.tick(1_000, 5_000, true, 8);
+        assert_eq!(ev0.shown.as_ref().unwrap().card_id, "ac-1");
+        assert!(!queue.snooze_active("ac-1", 300_000, 2_000));
+        assert!(queue.dismiss("ac-1"));
+
+        // Reminder card can be snoozed for 5 minutes (300_000 ms)
+        queue.enqueue(make_card("rem-1", NotificationSource::Reminder, None), 3_000);
+        let ev1 = queue.tick(3_000, 5_000, true, 8);
+        assert_eq!(ev1.shown.as_ref().unwrap().card_id, "rem-1");
+        assert!(queue.snooze_active("rem-1", 300_000, 4_000));
+        assert!(queue.active_card().is_none());
+
+        // Before snooze expires -> nothing shown
+        let ev2 = queue.tick(300_000, 5_000, true, 8);
+        assert!(ev2.shown.is_none());
+
+        // At snooze expiry (304_000 ms) while user is actively typing (idle 500 ms) -> deferred
+        let ev3 = queue.tick(304_000, 500, true, 8);
+        assert!(ev3.shown.is_none());
+
+        // Once user pauses typing (idle 3_500 ms) -> snoozed reminder shows
+        let ev4 = queue.tick(308_000, 3_500, true, 8);
+        let shown = ev4.shown.expect("snoozed reminder should show after typing pause");
+        assert!(shown.card_id.starts_with("rem-1-snooze-"));
+        assert_eq!(shown.source, NotificationSource::Reminder);
     }
 }

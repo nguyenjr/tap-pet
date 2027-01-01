@@ -27,24 +27,35 @@
 
       #notification-card {
         position: fixed;
-        display: none;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
         box-sizing: border-box;
-        padding: 8px 10px;
+        padding: 8px 10px 10px;
         border-radius: 10px;
-        background: rgba(24, 24, 30, 0.92);
+        background: rgba(24, 24, 30, 0.94);
         border: 1px solid rgba(255, 255, 255, 0.16);
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
         color: #f4f4f6;
         cursor: pointer;
+        overflow: hidden;
         backdrop-filter: blur(8px);
         -webkit-backdrop-filter: blur(8px);
-        transition: opacity 140ms ease, transform 140ms ease;
+        opacity: 0;
+        transform: translateY(6px) scale(0.98);
+        pointer-events: none;
+        visibility: hidden;
+        transition:
+          opacity 160ms ease,
+          transform 160ms ease,
+          visibility 160ms ease;
       }
 
       #notification-card.visible {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        pointer-events: auto;
+        visibility: visible;
       }
 
       .notif-header {
@@ -61,14 +72,6 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-      }
-
-      .notif-app {
-        font-size: 10px;
-        font-weight: 500;
-        color: rgba(200, 210, 255, 0.85);
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
       }
 
       .notif-close {
@@ -93,6 +96,58 @@
         -webkit-box-orient: vertical;
         overflow: hidden;
       }
+
+      .notif-actions {
+        display: none;
+        align-items: center;
+        gap: 6px;
+        margin-top: 3px;
+      }
+
+      .notif-actions.visible {
+        display: flex;
+      }
+
+      .notif-snooze-btn {
+        all: unset;
+        font-size: 10px;
+        font-weight: 600;
+        color: #d6e4ff;
+        background: rgba(110, 168, 254, 0.16);
+        border: 1px solid rgba(110, 168, 254, 0.35);
+        border-radius: 5px;
+        padding: 2px 6px;
+        cursor: pointer;
+      }
+
+      .notif-snooze-btn:hover {
+        background: rgba(110, 168, 254, 0.3);
+      }
+
+      .notif-progress-track {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 2px;
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .notif-progress-bar {
+        height: 100%;
+        width: 100%;
+        background: rgba(110, 168, 254, 0.78);
+        transform-origin: left center;
+      }
+
+      @keyframes notif-countdown {
+        from {
+          transform: scaleX(1);
+        }
+        to {
+          transform: scaleX(0);
+        }
+      }
     </style>
   </head>
   <body>
@@ -105,6 +160,13 @@
         </button>
       </div>
       <div id="notif-body" class="notif-body"></div>
+      <div id="notif-actions" class="notif-actions">
+        <button id="notif-snooze-5" class="notif-snooze-btn" type="button">Snooze +5m</button>
+        <button id="notif-snooze-15" class="notif-snooze-btn" type="button">Snooze +15m</button>
+      </div>
+      <div class="notif-progress-track">
+        <div id="notif-progress-bar" class="notif-progress-bar"></div>
+      </div>
     </div>
     <script type="module" src="/src/overlay/main.ts"></script>
   </body>

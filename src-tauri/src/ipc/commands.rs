@@ -1,8 +1,12 @@
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
+
+use crate::assets::parser::{import_pet_pack_from_dir, ImportPetPackResult, ImportPetPackStatus};
+use crate::assets::watcher::sync_catalog_once;
 
 use crate::db::queries::{ActivityStats, EquippedItem, PetState};
 use crate::ipc::events::{
@@ -308,6 +312,84 @@ pub fn dismiss_notification(card_id: String, app: AppHandle, state: State<'_, Ap
         emit_notification_expire(&app, card_id);
         state.notifications.wake.notify_one();
     }
+}
+
+#[tauri::command]
+pub fn snooze_notification(
+    card_id: String,
+    minutes: u32,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> bool {
+    let clamped_mins = minutes.clamp(1, 120);
+    let delay_ms = i64::from(clamped_mins) * 60_000;
+    let now_ms = SystemClock.now_ms();
+    let snoozed = state
+        .notifications
+        .queue
+        .lock()
+        .map(|mut q| q.snooze_active(&card_id, delay_ms, now_ms))
+        .unwrap_or(false);
+
+    if snoozed {
+        emit_notification_expire(&app, card_id);
+        state.notifications.wake.notify_one();
+    }
+    snoozed
+}
+
+#[tauri::command]
+pub async fn import_pet_pack(
+    source_dir: String,
+    overwrite: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ImportPetPackResult, String> {
+    let settings = state.current_settings();
+    let existing_watch = settings
+        .pet
+        .watch_directories
+        .iter()
+        .find(|d| !d.trim().is_empty())
+        .map(PathBuf::from);
+
+    let (target_watch_root, needs_settings_update) = match existing_watch {
+        Some(dir) => (dir, false),
+        None => {
+            let fallback = dirs::data_local_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("TapPet")
+                .join("pets");
+            (fallback, true)
+        }
+    };
+
+    let src = PathBuf::from(source_dir.trim());
+    let dst = target_watch_root.clone();
+    let result = tokio::task::spawn_blocking(move || import_pet_pack_from_dir(&src, &dst, overwrite))
+        .await
+        .map_err(|e| format!("pet pack import task failed: {e}"))??;
+
+    if result.status == ImportPetPackStatus::Imported {
+        if needs_settings_update {
+            let mut next_dirs = settings.pet.watch_directories.clone();
+            let fallback_str = target_watch_root.to_string_lossy().to_string();
+            if !next_dirs.contains(&fallback_str) {
+                next_dirs.push(fallback_str);
+            }
+            let patch = SettingsPatch {
+                pet: Some(PetSettingsPatch {
+                    watch_directories: Some(next_dirs),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let _ = apply_and_broadcast_settings_patch(&app, &state, patch)?;
+        }
+        let _ = sync_catalog_once(&app).await?;
+    }
+
+    Ok(result)
 }
 
 #[tauri::command]

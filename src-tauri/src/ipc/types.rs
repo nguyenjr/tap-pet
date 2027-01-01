@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::assets::parser::{
-    rows_for_atlas_version, ATLAS_VERSION_V1, DEFAULT_CELL_HEIGHT, DEFAULT_CELL_WIDTH,
-    DEFAULT_COLUMNS,
+    rows_for_atlas_version, ImportPetPackResult, ImportPetPackStatus, ATLAS_VERSION_V2,
+    DEFAULT_CELL_HEIGHT, DEFAULT_CELL_WIDTH, DEFAULT_COLUMNS,
 };
 use crate::db::queries::{
     ActivityStats, DailyActivityPoint, DiscoveredPet, EquippedItem, HourlyActivityPoint,
@@ -132,11 +132,11 @@ impl Default for PetAssetMeta {
             slug: "default".to_string(),
             display_name: "Tap Pet".to_string(),
             sprite_url: "pet-asset://localhost/default/spritesheet.png".to_string(),
-            atlas_version: ATLAS_VERSION_V1,
+            atlas_version: ATLAS_VERSION_V2,
             cell_width: DEFAULT_CELL_WIDTH,
             cell_height: DEFAULT_CELL_HEIGHT,
             columns: DEFAULT_COLUMNS,
-            rows: rows_for_atlas_version(ATLAS_VERSION_V1),
+            rows: rows_for_atlas_version(ATLAS_VERSION_V2),
         }
     }
 }
@@ -207,6 +207,8 @@ pub fn render_typescript_bindings() -> String {
         NotificationLogEntry::decl(),
         InputPulseEvent::decl(),
         PetAssetMeta::decl(),
+        ImportPetPackStatus::decl(),
+        ImportPetPackResult::decl(),
         DiscoveredPet::decl(),
         PetState::decl(),
         RpgProfile::decl(),

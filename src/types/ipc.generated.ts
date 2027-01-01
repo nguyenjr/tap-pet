@@ -89,6 +89,10 @@ export type InputPulseEvent = { keys: number, clicks: number, };
 
 export type PetAssetMeta = { slug: string, display_name: string, sprite_url: string, atlas_version: number, cell_width: number, cell_height: number, columns: number, rows: number, };
 
+export type ImportPetPackStatus = "imported" | "needs_overwrite";
+
+export type ImportPetPackResult = { status: ImportPetPackStatus, slug: string, display_name: string, target_dir: string | null, };
+
 export type DiscoveredPet = { slug: string, display_name: string, source_path: string, atlas_version: number, sprite_file: string, kind: string | null, is_available: boolean, is_unlocked: boolean, use_as_enemy: boolean, last_seen_at: number, };
 
 export type PetState = { pet_slug: string, level: number, xp: number, current_wave: number, hp_current: number, hp_max: number, base_attack: number, base_defense: number, crit_chance: number, total_wins: number, total_losses: number, updated_at: number, };

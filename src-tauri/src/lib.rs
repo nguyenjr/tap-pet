@@ -21,9 +21,9 @@ use crate::assets::watcher::spawn_pet_watcher;
 use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
     apply_and_broadcast_settings_patch, bootstrap_state, claim_loot, delete_reminder,
-    dismiss_notification, equip_item, get_activity_stats, get_inventory, list_monitors,
-    list_reminders, open_logs_folder, select_active_pet, set_mode, sync_autostart_state,
-    update_hit_rects, update_settings, upsert_reminder,
+    dismiss_notification, equip_item, get_activity_stats, get_inventory, import_pet_pack,
+    list_monitors, list_reminders, open_logs_folder, select_active_pet, set_mode,
+    snooze_notification, sync_autostart_state, update_hit_rects, update_settings, upsert_reminder,
 };
 use crate::ipc::protocol::handle_pet_asset_request;
 use crate::ipc::types::NotificationCard;
@@ -299,6 +299,8 @@ pub fn run() {
             equip_item,
             get_inventory,
             dismiss_notification,
+            snooze_notification,
+            import_pet_pack,
             upsert_reminder,
             delete_reminder,
             list_reminders,
