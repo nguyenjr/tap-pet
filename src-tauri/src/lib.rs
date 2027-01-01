@@ -22,8 +22,9 @@ use crate::db::actor::DbActorHandle;
 use crate::ipc::commands::{
     apply_and_broadcast_settings_patch, bootstrap_state, claim_loot, delete_reminder,
     dismiss_notification, equip_item, get_activity_stats, get_inventory, import_pet_pack,
-    list_monitors, list_reminders, open_logs_folder, select_active_pet, set_mode,
-    snooze_notification, sync_autostart_state, update_hit_rects, update_settings, upsert_reminder,
+    list_monitors, list_reminders, open_logs_folder, open_sparse_package_scripts_folder,
+    select_active_pet, set_mode, snooze_notification, sync_autostart_state, update_hit_rects,
+    update_settings, upsert_reminder,
 };
 use crate::ipc::protocol::handle_pet_asset_request;
 use crate::ipc::types::NotificationCard;
@@ -307,6 +308,7 @@ pub fn run() {
             get_activity_stats,
             list_monitors,
             open_logs_folder,
+            open_sparse_package_scripts_folder,
         ])
         .setup(|app| {
             let data_dir = app

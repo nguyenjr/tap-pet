@@ -29,6 +29,9 @@ jobs:
       - name: Frontend unit tests (Vitest)
         run: npx vitest run
 
+      - name: Frontend production build
+        run: npm run build
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -43,6 +46,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-      - name: Rust clippy lint
+      - name: Rust clippy lint (default features)
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust clippy lint (winrt-action-center)
+        working-directory: src-tauri
+        run: cargo clippy --features winrt-action-center --all-targets -- -D warnings

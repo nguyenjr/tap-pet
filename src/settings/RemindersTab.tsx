@@ -78,6 +78,7 @@ export function RemindersTab({
   const [ignoredAppsInput, setIgnoredAppsInput] = useState(
     settings.notifications.ignored_apps.join(", "),
   );
+  const [copiedSetupCmd, setCopiedSetupCmd] = useState(false);
 
   useEffect(() => {
     setIgnoredAppsInput(settings.notifications.ignored_apps.join(", "));
@@ -223,6 +224,68 @@ export function RemindersTab({
             }
           />
         </div>
+
+        {effectiveActionCenterStatus === "no_package_identity" && (
+          <details
+            style={{
+              marginTop: 8,
+              marginBottom: 10,
+              padding: "10px 12px",
+              borderRadius: 8,
+              background: "rgba(110, 168, 254, 0.08)",
+              border: "1px solid rgba(110, 168, 254, 0.25)",
+            }}
+          >
+            <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+              How to enable Action Center Mirroring
+            </summary>
+            <p className="toggle-desc" style={{ marginTop: 8, marginBottom: 8 }}>
+              Windows requires MSIX Package Identity before an app can read Action
+              Center notifications. Register the bundled Sparse Package once from
+              PowerShell, then restart Tap Pet and grant notification access in
+              Windows Settings:
+            </p>
+            <pre
+              style={{
+                margin: "0 0 8px",
+                padding: "8px 10px",
+                borderRadius: 6,
+                background: "rgba(0, 0, 0, 0.35)",
+                fontSize: 12,
+                overflowX: "auto",
+              }}
+            >
+              <code>.\register-sparse-package.ps1</code>
+            </pre>
+            <div className="row-inline">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(".\\register-sparse-package.ps1")
+                    .then(() => {
+                      setCopiedSetupCmd(true);
+                      setTimeout(() => setCopiedSetupCmd(false), 2000);
+                    });
+                }}
+              >
+                {copiedSetupCmd ? "Copied!" : "Copy Command"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  void invoke("open_sparse_package_scripts_folder").catch((err) =>
+                    onError(String(err)),
+                  )
+                }
+              >
+                Open Setup Script Folder
+              </button>
+            </div>
+          </details>
+        )}
 
         <div className="toggle-row">
           <div className="toggle-meta">
