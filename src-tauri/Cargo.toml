@@ -26,7 +26,7 @@ winrt-action-center = [
 [dependencies]
 chrono = { version = "0.4", features = ["clock"] }
 chrono-tz = "0.10"
-dirs = "5"
+dirs = "7"
 notify = "7"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
