@@ -10,10 +10,8 @@ import type {
   PetState,
   RpgProfile,
 } from "../types/ipc.generated";
+import { computeThumbnailSourceRect } from "./thumbnail";
 import { type PatchSettingsFn, xpForNextLevel } from "./types";
-
-const THUMB_CELL_W = 192;
-const THUMB_CELL_H = 208;
 
 function PetThumbnail({ pet }: { pet: DiscoveredPet }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -29,25 +27,20 @@ function PetThumbnail({ pet }: { pet: DiscoveredPet }) {
     img.crossOrigin = "anonymous";
     img.onload = () => {
       if (cancelled) return;
+      const { sx, sy, sw, sh } = computeThumbnailSourceRect(
+        img.naturalWidth,
+        img.naturalHeight,
+        pet.atlas_version,
+      );
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(
-        img,
-        0,
-        0,
-        THUMB_CELL_W,
-        THUMB_CELL_H,
-        0,
-        0,
-        canvas.width,
-        canvas.height,
-      );
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
     };
     img.src = `pet-asset://localhost/${pet.slug}/${pet.sprite_file}`;
     return () => {
       cancelled = true;
     };
-  }, [pet.slug, pet.sprite_file, pet.is_available]);
+  }, [pet.slug, pet.sprite_file, pet.is_available, pet.atlas_version]);
 
   return (
     <canvas

@@ -39,7 +39,14 @@ if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
     $ManifestPath = Join-Path $PSScriptRoot "AppxManifest.xml"
 }
 if ([string]::IsNullOrWhiteSpace($ExternalLocation)) {
-    $ExternalLocation = Join-Path $repoRoot "src-tauri\target\debug"
+    # Prefer the parent install directory when running from an NSIS install (<install_dir>\scripts\),
+    # falling back to src-tauri\target\debug for local development checkouts.
+    if ((Test-Path -LiteralPath (Join-Path $repoRoot "tap-pet.exe")) -or
+        (Test-Path -LiteralPath (Join-Path $repoRoot "Tap Pet.exe"))) {
+        $ExternalLocation = $repoRoot
+    } else {
+        $ExternalLocation = Join-Path $repoRoot "src-tauri\target\debug"
+    }
 }
 
 if ($Unregister) {

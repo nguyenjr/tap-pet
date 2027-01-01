@@ -57,3 +57,14 @@ Run the applicable slice checklist on a live Windows 10/11 desktop before closin
 - [ ] **Hide/Resume Resync:** Hide the Overlay (fullscreen or tray) for 30+ seconds while Idle RPG Mode runs, then unhide; confirm the frontend immediately snaps to the authoritative Wave/HP state.
 - [ ] **Loot & Equipment:** Claim a dropped Weapon/Charm by clicking the chest (and verify 30s auto-claim when unattended). Equip it in Settings & Stats and confirm effective ATK/DEF increases.
 - [ ] **Lazy Settings Window Memory:** Open Settings & Stats (check Task Manager memory), inspect the 365-day heatmap and peak focus hours, then close the window; confirm the Settings WebView process is destroyed and RAM drops back to baseline.
+
+---
+
+## Phases A–C — Post-MVP Polish & Packaging
+
+- [ ] **Win32 Display/DPI Event Re-Anchoring:** Change display scaling or restart Windows Explorer (`explorer.exe`); confirm the Overlay re-anchors immediately via `TaskbarCreated`/`WM_DISPLAYCHANGE`/`WM_DPICHANGED`.
+- [ ] **v2 Cursor Tracking:** With the bundled v2 `"default"` Pet Pack in Companion Mode, move the cursor above/beside the Pet (within ~240 px); confirm the Pet looks toward the cursor without breaking click-through.
+- [ ] **Bundled Starter Packs & Import:** Verify `"default"` (Shiba companion) and `"slime"` (Emerald Slime enemy) both appear with idle-frame thumbnails in **Pets**. Use **Import Pet Pack…** via native folder picker and confirm validation, overwrite confirmation, and hot-reload.
+- [ ] **Petting Particles & Reminder Snooze:** Click the Pet in Companion Mode and confirm heart/sparkle particles + subtle chime. Trigger a reminder and click **Snooze +5m**; confirm the card dismisses and re-fires once after 5 minutes (obeying the 3s typing-pause gate).
+- [ ] **Custom Reminder Edit & `"once"` Date/Time:** Create and inline-edit a `"once"` Custom Reminder with the date/time picker; verify past timestamps are rejected.
+- [ ] **Guided Action Center Setup:** On an unsigned build, expand **How to enable Action Center Mirroring** in Reminders and click **Open Setup Script Folder**; confirm Explorer opens the folder containing `register-sparse-package.ps1` and `AppxManifest.xml`.

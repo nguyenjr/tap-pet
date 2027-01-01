@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::assets::parser::{import_pet_pack_from_dir, ImportPetPackResult, ImportPetPackStatus};
@@ -356,9 +356,10 @@ pub async fn import_pet_pack(
     let (target_watch_root, needs_settings_update) = match existing_watch {
         Some(dir) => (dir, false),
         None => {
-            let fallback = dirs::data_local_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("TapPet")
+            let fallback = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|e| format!("failed to resolve app local data directory: {e}"))?
                 .join("pets");
             (fallback, true)
         }
@@ -450,6 +451,31 @@ pub fn open_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|e| format!("failed to ensure logs folder exists: {e}"))?;
 
     open_folder_in_explorer(&state.logs_dir)
+}
+
+#[tauri::command]
+pub fn open_sparse_package_scripts_folder(app: AppHandle) -> Result<(), String> {
+    let bundled_dir = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|d| d.join("scripts"))
+        .filter(|d| d.is_dir());
+
+    let scripts_dir = bundled_dir.unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("scripts")
+    });
+
+    if !scripts_dir.is_dir() {
+        return Err(format!(
+            "Sparse Package scripts folder not found at {}",
+            scripts_dir.display()
+        ));
+    }
+
+    open_folder_in_explorer(&scripts_dir)
 }
 
 #[cfg(test)]

@@ -1,0 +1,89 @@
+name: Release (Windows)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build Windows NSIS Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck & unit tests
+        run: |
+          npx tsc --noEmit
+          npx vitest run
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Rust tests & clippy (with winrt-action-center)
+        working-directory: src-tauri
+        run: |
+          cargo test
+          cargo clippy --features winrt-action-center --all-targets -- -D warnings
+
+      - name: Build Windows NSIS installer (with winrt-action-center)
+        shell: pwsh
+        run: |
+          npx tauri build --bundles nsis -- --features winrt-action-center
+
+      - name: Collect release artifacts and SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $installers = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe"
+          if ($installers.Count -eq 0) {
+            throw "No NSIS installer .exe produced"
+          }
+          foreach ($file in $installers) {
+            Copy-Item $file.FullName -Destination release-artifacts/
+          }
+          $hashes = Get-ChildItem -Path release-artifacts -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          $hashes | Out-File -FilePath release-artifacts/SHA256SUMS.txt -Encoding ascii
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tap-pet-windows-nsis
+          path: release-artifacts/*
+
+      - name: Create Draft GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $files = Get-ChildItem -Path release-artifacts -File | ForEach-Object { $_.FullName }
+          gh release create $tag $files `
+            --draft `
+            --title "Tap Pet $tag" `
+            --generate-notes
