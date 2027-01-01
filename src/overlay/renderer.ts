@@ -9,6 +9,11 @@ import type {
 import { computePetHitRect, hitRectsEqual } from "./hitRects";
 import { mergeOverlayHitRects } from "./notifications";
 import {
+  type PetParticle,
+  spawnPetParticles,
+  stepPetParticles,
+} from "./particles";
+import {
   computeLootChestHitRect,
   type InterpolatedEnemy,
   type InterpolatedRpgFrame,
@@ -39,6 +44,7 @@ export interface OverlayRendererCallbacks {
     canvasHeight: number,
   ) => void;
   onLootChestClicked?: (dropId: number) => void;
+  onPetClicked?: () => void;
 }
 
 export class OverlayRenderer {
@@ -74,6 +80,7 @@ export class OverlayRenderer {
   private notificationHitRect: HitRect | null = null;
   private lootHitRect: HitRect | null = null;
   private activeLootDropId: number | null = null;
+  private petParticles: PetParticle[] = [];
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -328,6 +335,14 @@ export class OverlayRenderer {
     this.reactionToggle = !this.reactionToggle;
     this.animationState = this.reactionToggle ? "waving" : "jumping";
     this.reactionEndTimeMs = performance.now() + REACTION_DURATION_MS;
+    if (!this.rpgActive) {
+      this.petParticles = spawnPetParticles(
+        petRect.x + petRect.width / 2,
+        petRect.y + petRect.height * 0.25,
+        this.petParticles,
+      );
+      this.callbacks.onPetClicked?.();
+    }
   };
 
   private readonly tick = (nowMs: number): void => {
@@ -376,6 +391,10 @@ export class OverlayRenderer {
           petRect.height,
         );
       }
+    }
+
+    if (this.petParticles.length > 0) {
+      this.petParticles = stepPetParticles(this.petParticles, dtSec);
     }
 
     this.renderFrame(nowMs);
@@ -456,6 +475,43 @@ export class OverlayRenderer {
     } else {
       this.drawSprite(this.spriteImage, this.atlas, this.animationState, frameIndex, petRect, false);
     }
+
+    if (this.petParticles.length > 0) {
+      this.renderPetParticles();
+    }
+  }
+
+  private renderPetParticles(): void {
+    const ctx = this.ctx;
+    ctx.save();
+    for (const p of this.petParticles) {
+      const alpha = Math.max(0, 1 - p.lifeMs / p.maxLifeMs);
+      ctx.globalAlpha = alpha;
+      if (p.kind === "heart") {
+        ctx.fillStyle = "#ff6b8b";
+        const s = p.size * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y + s);
+        ctx.bezierCurveTo(p.x - s * 1.4, p.y - s * 0.2, p.x - s * 0.8, p.y - s * 1.4, p.x, p.y - s * 0.5);
+        ctx.bezierCurveTo(p.x + s * 0.8, p.y - s * 1.4, p.x + s * 1.4, p.y - s * 0.2, p.x, p.y + s);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = "#ffe066";
+        const r = p.size * 0.55;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - r);
+        ctx.lineTo(p.x + r * 0.35, p.y - r * 0.35);
+        ctx.lineTo(p.x + r, p.y);
+        ctx.lineTo(p.x + r * 0.35, p.y + r * 0.35);
+        ctx.lineTo(p.x, p.y + r);
+        ctx.lineTo(p.x - r * 0.35, p.y + r * 0.35);
+        ctx.lineTo(p.x - r, p.y);
+        ctx.lineTo(p.x - r * 0.35, p.y - r * 0.35);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   private renderRpgScene(

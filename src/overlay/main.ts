@@ -45,10 +45,18 @@ async function initOverlay(): Promise<void> {
   const titleEl = document.getElementById("notif-title");
   const bodyEl = document.getElementById("notif-body");
   const closeBtn = document.getElementById("notif-close");
+  const actionsEl = document.getElementById("notif-actions");
+  const snooze5Btn = document.getElementById("notif-snooze-5");
+  const snooze15Btn = document.getElementById("notif-snooze-15");
+  const progressBarEl = document.getElementById("notif-progress-bar");
 
   const bootstrap = await invoke<BootstrapPayload>("bootstrap_state");
   let soundEnabled = bootstrap.settings.general.sound_enabled;
   let soundVolume = bootstrap.settings.general.volume;
+  let cardDurationSecs = Math.max(
+    1,
+    bootstrap.settings.notifications.card_duration_secs,
+  );
 
   const notificationStore = new NotificationCardStore();
   let renderer: OverlayRenderer | null = null;
@@ -109,6 +117,14 @@ async function initOverlay(): Promise<void> {
     titleEl.textContent = `${headerPrefix}${active.title}`;
     bodyEl.textContent = active.body ?? "";
     bodyEl.style.display = active.body ? "block" : "none";
+    if (actionsEl) {
+      actionsEl.classList.toggle("visible", active.source === "reminder");
+    }
+    if (progressBarEl) {
+      progressBarEl.style.animation = "none";
+      void progressBarEl.offsetWidth;
+      progressBarEl.style.animation = `notif-countdown ${cardDurationSecs}s linear forwards`;
+    }
     cardEl.classList.add("visible");
 
     if (renderer) {
@@ -137,10 +153,31 @@ async function initOverlay(): Promise<void> {
     });
   };
 
+  const snoozeActiveNotification = (minutes: number): void => {
+    const active = notificationStore.getActive();
+    if (!active || active.source !== "reminder") {
+      return;
+    }
+    const cardId = active.card_id;
+    notificationStore.dismiss(cardId);
+    renderActiveNotification(false);
+    void invoke("snooze_notification", { cardId, minutes }).catch((err) => {
+      console.error("Failed to snooze notification:", err);
+    });
+  };
+
   cardEl?.addEventListener("click", dismissActiveNotification);
   closeBtn?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     dismissActiveNotification();
+  });
+  snooze5Btn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    snoozeActiveNotification(5);
+  });
+  snooze15Btn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    snoozeActiveNotification(15);
   });
 
   renderer = new OverlayRenderer(
@@ -166,6 +203,9 @@ async function initOverlay(): Promise<void> {
           .catch((err) => {
             console.error("Failed to claim loot:", err);
           });
+      },
+      onPetClicked: () => {
+        playChime("subtle", soundEnabled, soundVolume);
       },
     },
   );
@@ -228,6 +268,7 @@ async function initOverlay(): Promise<void> {
     const s = event.payload;
     soundEnabled = s.general.sound_enabled;
     soundVolume = s.general.volume;
+    cardDurationSecs = Math.max(1, s.notifications.card_duration_secs);
     renderer?.updateVisualSettings({
       spriteScale: s.taskbar.sprite_scale,
       rpgActive: s.rpg.rpg_active,

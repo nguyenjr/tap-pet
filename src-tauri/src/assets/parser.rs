@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use ts_rs::TS;
 
 use crate::db::queries::DiscoveredPet;
 use crate::ipc::protocol::{
@@ -15,6 +17,24 @@ pub const DEFAULT_CELL_HEIGHT: u32 = 208;
 pub const DEFAULT_COLUMNS: u32 = 8;
 pub const ATLAS_VERSION_V1: u8 = 1;
 pub const ATLAS_VERSION_V2: u8 = 2;
+
+/// Reserved slugs for bundled starter Pet Packs that cannot be overwritten by imports.
+pub const BUNDLED_PET_SLUGS: &[&str] = &["default", "slime"];
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportPetPackStatus {
+    Imported,
+    NeedsOverwrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct ImportPetPackResult {
+    pub status: ImportPetPackStatus,
+    pub slug: String,
+    pub display_name: String,
+    pub target_dir: Option<String>,
+}
 
 pub const fn rows_for_atlas_version(atlas_version: u8) -> u32 {
     if atlas_version == ATLAS_VERSION_V2 {
@@ -297,6 +317,26 @@ pub fn scan_pet_pack_roots(default_pet_dir: &Path, watch_dirs: &[PathBuf]) -> Sc
     seen_slugs.insert(default_pack.slug.clone());
     result.packs.push(default_pack);
 
+    // Also include sibling bundled starter Enemy Pet Pack (`slime-enemy`) when present.
+    if let Some(parent) = default_pet_dir.parent() {
+        let slime_dir = parent.join("slime-enemy");
+        if slime_dir.is_dir() {
+            match parse_pet_pack_dir(&slime_dir) {
+                Ok(mut pack) => {
+                    pack.source_path = format!("bundled://{}", pack.slug);
+                    if seen_slugs.insert(pack.slug.clone()) {
+                        result.packs.push(pack);
+                    }
+                }
+                Err(err) => {
+                    result.warnings.push(format!(
+                        "Failed to load bundled slime-enemy Pet Pack: {err}"
+                    ));
+                }
+            }
+        }
+    }
+
     for watch_dir in watch_dirs {
         let Ok(entries) = fs::read_dir(watch_dir) else {
             continue;
@@ -333,6 +373,66 @@ pub fn scan_pet_pack_roots(default_pet_dir: &Path, watch_dirs: &[PathBuf]) -> Sc
     }
 
     result
+}
+
+/// Validates a Pet Pack directory and copies its manifest + spritesheet into `target_watch_root/<slug>`.
+///
+/// Rejects collisions with bundled slugs (`default`, `slime`). When `<slug>` already exists in
+/// `target_watch_root` and `overwrite` is `false`, returns `ImportPetPackStatus::NeedsOverwrite`
+/// so the UI can prompt for confirmation before replacing files.
+pub fn import_pet_pack_from_dir(
+    source_dir: &Path,
+    target_watch_root: &Path,
+    overwrite: bool,
+) -> Result<ImportPetPackResult, String> {
+    if !source_dir.is_dir() {
+        return Err(format!(
+            "selected path is not a directory: {}",
+            source_dir.display()
+        ));
+    }
+
+    let parsed = parse_pet_pack_dir(source_dir).map_err(|e| e.to_string())?;
+    if BUNDLED_PET_SLUGS.contains(&parsed.slug.as_str()) {
+        return Err(format!(
+            "cannot import Pet Pack with reserved bundled slug '{}'; please rename 'slug' in pet.json",
+            parsed.slug
+        ));
+    }
+
+    let dest_dir = target_watch_root.join(&parsed.slug);
+    if dest_dir.exists() && !overwrite {
+        return Ok(ImportPetPackResult {
+            status: ImportPetPackStatus::NeedsOverwrite,
+            slug: parsed.slug,
+            display_name: parsed.display_name,
+            target_dir: None,
+        });
+    }
+
+    fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("failed to create destination folder: {e}"))?;
+
+    let src_manifest = source_dir.join("pet.json");
+    let dst_manifest = dest_dir.join("pet.json");
+    if fs::canonicalize(&src_manifest).ok() != fs::canonicalize(&dst_manifest).ok() {
+        fs::copy(&src_manifest, &dst_manifest)
+            .map_err(|e| format!("failed to copy pet.json: {e}"))?;
+    }
+
+    let src_sprite = source_dir.join(&parsed.sprite_file);
+    let dst_sprite = dest_dir.join(&parsed.sprite_file);
+    if fs::canonicalize(&src_sprite).ok() != fs::canonicalize(&dst_sprite).ok() {
+        fs::copy(&src_sprite, &dst_sprite)
+            .map_err(|e| format!("failed to copy spritesheet '{}': {e}", parsed.sprite_file))?;
+    }
+
+    Ok(ImportPetPackResult {
+        status: ImportPetPackStatus::Imported,
+        slug: parsed.slug,
+        display_name: parsed.display_name,
+        target_dir: Some(dest_dir.to_string_lossy().to_string()),
+    })
 }
 
 #[cfg(test)]
@@ -422,5 +522,62 @@ mod tests {
         assert_eq!(scan.packs[1].slug, "fox-pack");
         assert_eq!(scan.packs[1].atlas_version, 1);
         assert_eq!(scan.warnings.len(), 2);
+    }
+
+    #[test]
+    fn scans_bundled_slime_enemy_alongside_default_pet() {
+        let resources_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let default_dir = resources_dir.join("default-pet");
+        let scan = scan_pet_pack_roots(&default_dir, &[]);
+
+        let default_pack = scan.packs.iter().find(|p| p.slug == "default").unwrap();
+        assert_eq!(default_pack.atlas_version, 2);
+        assert_eq!(default_pack.rows, 11);
+
+        let slime_pack = scan.packs.iter().find(|p| p.slug == "slime").unwrap();
+        assert_eq!(slime_pack.atlas_version, 1);
+        assert_eq!(slime_pack.kind.as_deref(), Some("enemy"));
+        assert_eq!(slime_pack.source_path, "bundled://slime");
+    }
+
+    #[test]
+    fn import_pet_pack_validates_rejects_bundled_slugs_and_prompts_overwrite() {
+        let tmp = tempdir().unwrap();
+        let watch_root = tmp.path().join("pets");
+
+        // 1. Rejects reserved bundled slug
+        let reserved_src = tmp.path().join("src-slime");
+        fs::create_dir_all(&reserved_src).unwrap();
+        write_test_png(&reserved_src.join("spritesheet.png"), 192 * 8, 208 * 9);
+        fs::write(
+            reserved_src.join("pet.json"),
+            r#"{"slug": "slime", "display_name": "Fake Slime"}"#,
+        )
+        .unwrap();
+        let err = import_pet_pack_from_dir(&reserved_src, &watch_root, false).unwrap_err();
+        assert!(err.contains("reserved bundled slug"));
+
+        // 2. Valid import succeeds
+        let cat_src = tmp.path().join("src-cat");
+        fs::create_dir_all(&cat_src).unwrap();
+        write_test_png(&cat_src.join("spritesheet.png"), 192 * 8, 208 * 9);
+        fs::write(
+            cat_src.join("pet.json"),
+            r#"{"slug": "pixel-cat", "display_name": "Pixel Cat"}"#,
+        )
+        .unwrap();
+        let first = import_pet_pack_from_dir(&cat_src, &watch_root, false).unwrap();
+        assert_eq!(first.status, ImportPetPackStatus::Imported);
+        assert_eq!(first.slug, "pixel-cat");
+        assert!(watch_root.join("pixel-cat").join("pet.json").is_file());
+        assert!(watch_root.join("pixel-cat").join("spritesheet.png").is_file());
+
+        // 3. Re-import without overwrite returns NeedsOverwrite
+        let second = import_pet_pack_from_dir(&cat_src, &watch_root, false).unwrap();
+        assert_eq!(second.status, ImportPetPackStatus::NeedsOverwrite);
+
+        // 4. Re-import with overwrite=true succeeds
+        let third = import_pet_pack_from_dir(&cat_src, &watch_root, true).unwrap();
+        assert_eq!(third.status, ImportPetPackStatus::Imported);
     }
 }
