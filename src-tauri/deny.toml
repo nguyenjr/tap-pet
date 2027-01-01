@@ -8,7 +8,10 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono marked unmaintained; migrating to jiff is tracked as a follow-up" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz marked unmaintained; migrating to jiff is tracked as a follow-up" },
+]
 
 [licenses]
 version = 2
@@ -19,7 +22,6 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "CC0-1.0",
-    "ISC",
     "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
