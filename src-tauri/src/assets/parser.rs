@@ -13,6 +13,16 @@ use crate::ipc::types::PetAssetMeta;
 pub const DEFAULT_CELL_WIDTH: u32 = 192;
 pub const DEFAULT_CELL_HEIGHT: u32 = 208;
 pub const DEFAULT_COLUMNS: u32 = 8;
+pub const ATLAS_VERSION_V1: u8 = 1;
+pub const ATLAS_VERSION_V2: u8 = 2;
+
+pub const fn rows_for_atlas_version(atlas_version: u8) -> u32 {
+    if atlas_version == ATLAS_VERSION_V2 {
+        11
+    } else {
+        9
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedPetPack {

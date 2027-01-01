@@ -1,6 +1,7 @@
 import type {
   CompanionAction,
   HitRect,
+  InputPulseEvent,
   PetAssetMeta,
   RpgSnapshot,
   RpgTickDiff,
@@ -17,12 +18,17 @@ import {
 import {
   advanceAnimationFrame,
   getSpriteSourceRect,
+  normalizeAtlasVersion,
+  resolveCompanionCursorState,
   type SpriteAnimationState,
   type SpriteAtlasConfig,
 } from "./spriteMapper";
 
 const DEFAULT_ANIMATION_FPS = 8;
 const REACTION_DURATION_MS = 1200;
+const INPUT_PULSE_REACTION_MS = 550;
+const INPUT_PULSE_COOLDOWN_MS = 4000;
+const CURSOR_TRACK_TIMEOUT_MS = 2000;
 const COMPANION_PATROL_SPEED_PER_SEC = 0.1;
 
 export interface OverlayRendererCallbacks {
@@ -55,6 +61,10 @@ export class OverlayRenderer {
   private animationState: SpriteAnimationState = "idle";
   private reactionEndTimeMs = 0;
   private reactionToggle = false;
+  private inputPulseCooldownUntilMs = 0;
+  private lastCursorX: number | null = null;
+  private lastCursorY: number | null = null;
+  private lastCursorMoveMs = 0;
 
   private rafId: number | null = null;
   private startTimeMs = 0;
@@ -80,7 +90,7 @@ export class OverlayRenderer {
     this.callbacks = callbacks;
     this.spriteScale = spriteScale;
     this.atlas = {
-      atlasVersion: pet.atlas_version === 2 ? 2 : 1,
+      atlasVersion: normalizeAtlasVersion(pet.atlas_version),
       cellWidth: pet.cell_width,
       cellHeight: pet.cell_height,
       columns: pet.columns,
@@ -90,6 +100,8 @@ export class OverlayRenderer {
     this.resizeCanvas();
     window.addEventListener("resize", this.handleResize);
     this.canvas.addEventListener("click", this.handleClick);
+    this.canvas.addEventListener("pointermove", this.handlePointerMove);
+    this.canvas.addEventListener("pointerleave", this.handlePointerLeave);
   }
 
   public setSpriteImage(image: HTMLImageElement): void {
@@ -99,7 +111,7 @@ export class OverlayRenderer {
 
   public updatePetMeta(pet: PetAssetMeta, image: HTMLImageElement): void {
     this.atlas = {
-      atlasVersion: pet.atlas_version === 2 ? 2 : 1,
+      atlasVersion: normalizeAtlasVersion(pet.atlas_version),
       cellWidth: pet.cell_width,
       cellHeight: pet.cell_height,
       columns: pet.columns,
@@ -171,6 +183,24 @@ export class OverlayRenderer {
     }
   }
 
+  public applyInputPulse(pulse: InputPulseEvent): void {
+    if (this.rpgActive || (pulse.keys <= 0 && pulse.clicks <= 0)) {
+      return;
+    }
+    const nowMs = performance.now();
+    if (
+      this.reactionEndTimeMs === 0 &&
+      nowMs >= this.inputPulseCooldownUntilMs &&
+      (this.animationState === "idle" ||
+        this.animationState === "cursor-look-up" ||
+        this.animationState === "cursor-look-side")
+    ) {
+      this.animationState = pulse.clicks > 0 ? "jumping" : "waving";
+      this.reactionEndTimeMs = nowMs + INPUT_PULSE_REACTION_MS;
+      this.inputPulseCooldownUntilMs = nowMs + INPUT_PULSE_COOLDOWN_MS;
+    }
+  }
+
   public setNotificationHitRect(rect: HitRect | null): void {
     this.notificationHitRect = rect;
     this.syncHitRects();
@@ -230,7 +260,20 @@ export class OverlayRenderer {
     this.stop();
     window.removeEventListener("resize", this.handleResize);
     this.canvas.removeEventListener("click", this.handleClick);
+    this.canvas.removeEventListener("pointermove", this.handlePointerMove);
+    this.canvas.removeEventListener("pointerleave", this.handlePointerLeave);
   }
+
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    this.lastCursorX = event.clientX;
+    this.lastCursorY = event.clientY;
+    this.lastCursorMoveMs = performance.now();
+  };
+
+  private readonly handlePointerLeave = (): void => {
+    this.lastCursorX = null;
+    this.lastCursorY = null;
+  };
 
   private preloadEnemySprite(url: string): void {
     if (!url || this.enemySprites.has(url)) {
@@ -306,12 +349,26 @@ export class OverlayRenderer {
           }
         }
       } else if (
-        this.animationState !== "idle" &&
         this.reactionEndTimeMs > 0 &&
         nowMs >= this.reactionEndTimeMs
       ) {
         this.animationState = "idle";
         this.reactionEndTimeMs = 0;
+      } else if (this.reactionEndTimeMs === 0) {
+        const cursorActive =
+          this.lastCursorX !== null &&
+          this.lastCursorY !== null &&
+          nowMs - this.lastCursorMoveMs <= CURSOR_TRACK_TIMEOUT_MS;
+        const petRect = this.currentPetHitRect();
+        this.animationState = resolveCompanionCursorState(
+          this.atlas.atlasVersion,
+          cursorActive ? this.lastCursorX : null,
+          cursorActive ? this.lastCursorY : null,
+          petRect.x + petRect.width / 2,
+          petRect.y + petRect.height / 2,
+          petRect.width,
+          petRect.height,
+        );
       }
     }
 

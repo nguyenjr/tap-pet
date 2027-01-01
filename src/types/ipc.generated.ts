@@ -63,6 +63,8 @@ export type SettingsPatch = { general: GeneralSettingsPatch | null, taskbar: Tas
 
 export type HitRect = { id: string, x: number, y: number, width: number, height: number, };
 
+export type MonitorOption = { id: string, is_primary: boolean, width: number, height: number, dpi_scale: number, };
+
 export type OverlayVisibilityEvent = { visible: boolean, reason: string, };
 
 export type NotificationSource = "reminder" | "rpg_milestone" | "action_center" | "system";

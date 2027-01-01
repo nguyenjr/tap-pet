@@ -6,6 +6,7 @@ import type {
   CombatEvent,
   CompanionAction,
   HitRect,
+  InputPulseEvent,
   NotificationCard,
   NotificationExpireEvent,
   OverlayVisibilityEvent,
@@ -212,6 +213,10 @@ async function initOverlay(): Promise<void> {
 
   await listen<CompanionAction>("companion:action", (event) => {
     renderer?.applyCompanionAction(event.payload);
+  });
+
+  await listen<InputPulseEvent>("input:pulse", (event) => {
+    renderer?.applyInputPulse(event.payload);
   });
 
   await listen<AppSettings>("settings:updated", (event) => {

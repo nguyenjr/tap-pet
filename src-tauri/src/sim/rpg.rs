@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::db::queries::{DiscoveredPet, PetState, RpgProfile};
+use crate::ipc::types::PetAssetMeta;
 use crate::sim::catalog::{roll_loot_drop, EquipmentType, StatBonus};
 use crate::traits::RngSource;
 
@@ -367,12 +368,9 @@ pub struct RpgEngine {
 }
 
 impl RpgEngine {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mut pet_state: PetState,
-        pet_display_name: String,
-        pet_sprite_url: String,
-        pet_atlas_version: u8,
+        pet_meta: &PetAssetMeta,
         equipment_bonuses: StatBonus,
         profile: RpgProfile,
         discovered_pets: &[DiscoveredPet],
@@ -387,9 +385,9 @@ impl RpgEngine {
 
         let mut engine = Self {
             pet_state,
-            pet_display_name,
-            pet_sprite_url,
-            pet_atlas_version,
+            pet_display_name: pet_meta.display_name.clone(),
+            pet_sprite_url: pet_meta.sprite_url.clone(),
+            pet_atlas_version: pet_meta.atlas_version,
             equipment_bonuses,
             profile,
             pet_x: PET_SPAWN_X,
@@ -460,13 +458,10 @@ impl RpgEngine {
 
     /// Switches the active Pet mid-wave: returns the outgoing `PetState` for persistence
     /// and initializes a fresh Wave at the incoming Pet's `current_wave`.
-    #[allow(clippy::too_many_arguments)]
     pub fn switch_pet(
         &mut self,
         mut incoming_pet: PetState,
-        incoming_display_name: String,
-        incoming_sprite_url: String,
-        incoming_atlas_version: u8,
+        incoming_meta: &PetAssetMeta,
         incoming_bonuses: StatBonus,
         discovered_pets: &[DiscoveredPet],
         excluded_enemy_slugs: &[String],
@@ -480,9 +475,9 @@ impl RpgEngine {
         }
 
         self.pet_state = incoming_pet;
-        self.pet_display_name = incoming_display_name;
-        self.pet_sprite_url = incoming_sprite_url;
-        self.pet_atlas_version = incoming_atlas_version;
+        self.pet_display_name = incoming_meta.display_name.clone();
+        self.pet_sprite_url = incoming_meta.sprite_url.clone();
+        self.pet_atlas_version = incoming_meta.atlas_version;
         self.equipment_bonuses = incoming_bonuses;
         self.pending_loot = None;
 
@@ -1146,12 +1141,11 @@ mod tests {
     fn shadow_clone_fallback_activates_when_no_other_eligible_packs_exist() {
         let mut rng = SplitMix64Rng::seeded(7);
         let default_only = vec![sample_discovered("default", "Tap Pet", true)];
+        let default_meta = PetAssetMeta::default();
 
         let engine = RpgEngine::new(
             sample_pet_state("default", 1),
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &default_only,
@@ -1169,9 +1163,7 @@ mod tests {
         ];
         let engine_with_enemy = RpgEngine::new(
             sample_pet_state("default", 1),
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &with_fox,
@@ -1184,9 +1176,7 @@ mod tests {
         // Excluding pixel-fox falls back to Shadow Clone again
         let engine_excluded = RpgEngine::new(
             sample_pet_state("default", 1),
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &with_fox,
@@ -1200,6 +1190,7 @@ mod tests {
     fn defeat_waits_six_ticks_then_steps_back_wave_with_full_hp() {
         let mut rng = SplitMix64Rng::seeded(11);
         let packs = vec![sample_discovered("default", "Tap Pet", true)];
+        let default_meta = PetAssetMeta::default();
 
         // Weak Pet on Wave 10 will lose quickly
         let mut pet = sample_pet_state("default", 10);
@@ -1210,9 +1201,7 @@ mod tests {
 
         let mut engine = RpgEngine::new(
             pet,
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &packs,
@@ -1253,11 +1242,10 @@ mod tests {
         // Overpowered Pet on Boss Wave 5 clears in 1 hit and gets 100% Boss loot drop
         let mut pet = sample_pet_state("default", 5);
         pet.base_attack = 999;
+        let default_meta = PetAssetMeta::default();
         let mut engine = RpgEngine::new(
             pet,
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &packs,
@@ -1296,11 +1284,10 @@ mod tests {
         // Overpowered Pet on Boss Wave 5 clears in 1 hit and gets 100% Boss loot drop
         let mut pet = sample_pet_state("default", 5);
         pet.base_attack = 999;
+        let default_meta = PetAssetMeta::default();
         let mut engine = RpgEngine::new(
             pet,
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &packs,
@@ -1359,11 +1346,10 @@ mod tests {
             sample_discovered("pixel-fox", "Pixel Fox", true),
         ];
 
+        let default_meta = PetAssetMeta::default();
         let mut engine = RpgEngine::new(
             sample_pet_state("default", 3),
-            "Tap Pet".to_string(),
-            "pet-asset://localhost/default/spritesheet.png".to_string(),
-            1,
+            &default_meta,
             StatBonus::default(),
             sample_profile(),
             &packs,
@@ -1373,11 +1359,10 @@ mod tests {
         let prev_seq = engine.seq();
 
         let incoming = sample_pet_state("pixel-fox", 8);
+        let fox_meta = PetAssetMeta::from_discovered(&packs[1]);
         let (outgoing, snapshot) = engine.switch_pet(
             incoming,
-            "Pixel Fox".to_string(),
-            "pet-asset://localhost/pixel-fox/spritesheet.png".to_string(),
-            1,
+            &fox_meta,
             StatBonus::new(10, 2, 0, 0.0),
             &packs,
             &[],

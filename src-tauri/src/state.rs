@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::db::actor::DbActorHandle;
-use crate::db::queries::DiscoveredPet;
+use crate::db::queries::{DiscoveredPet, PetState, RpgProfile};
 use crate::ipc::protocol::PetPackEntry;
 use crate::ipc::types::{NotificationCard, PetAssetMeta};
 use crate::notifications::action_center::{
@@ -16,13 +16,14 @@ use crate::notifications::action_center::{
 };
 use crate::notifications::NotificationQueue;
 use crate::platform::geometry::{
-    logical_hit_rects_to_physical, HitRect, OverlayPlacement, PhysicalHitRect,
+    logical_hit_rects_to_physical, HitRect, OverlayPlacement, OverlayVisibilityReason,
+    PhysicalHitRect,
 };
 use crate::platform::raw_input::RawInputHandle;
 use crate::settings::AppSettings;
 use crate::sim::companion::CompanionEngine;
-use crate::sim::rpg::RpgEngine;
-use crate::traits::SplitMix64Rng;
+use crate::sim::rpg::{compute_engagement_distance, RpgEngine, RpgSnapshot};
+use crate::traits::{Clock, SplitMix64Rng, SystemClock};
 
 #[derive(Debug, Clone, Default)]
 pub struct OverlayRuntimeState {
@@ -31,7 +32,8 @@ pub struct OverlayRuntimeState {
     pub physical_hit_rects: Vec<PhysicalHitRect>,
     pub visible: bool,
     pub user_hidden: bool,
-    pub hide_reason: Option<String>,
+    pub hide_reason: Option<OverlayVisibilityReason>,
+    pub last_taskbar_hwnd: Option<isize>,
 }
 
 impl OverlayRuntimeState {
@@ -56,6 +58,21 @@ impl OverlayRuntimeState {
         } else {
             self.physical_hit_rects.clear();
         }
+    }
+
+    /// Computes normalized Idle RPG engagement distance from the current Overlay logical width
+    /// and the active Pet's rendered sprite width.
+    pub fn engagement_distance(&self, pet_meta: &PetAssetMeta, sprite_scale: f32) -> f64 {
+        let overlay_logical_width = self
+            .placement
+            .as_ref()
+            .map(|p| {
+                let dpi = if p.dpi_scale > 0.0 { p.dpi_scale } else { 1.0 };
+                f64::from(p.rect.width()) / dpi
+            })
+            .unwrap_or(480.0);
+        let sprite_width = f64::from(pet_meta.cell_width) * f64::from(sprite_scale);
+        compute_engagement_distance(sprite_width, overlay_logical_width)
     }
 }
 
@@ -125,6 +142,26 @@ impl SimRuntime {
             discovered_pets_cache: RwLock::new(Vec::new()),
         }
     }
+
+    /// Builds a fresh authoritative `RpgSnapshot` if the RPG engine is initialized.
+    pub fn snapshot_rpg(&self) -> Option<RpgSnapshot> {
+        self.rpg
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.as_mut().map(|engine| engine.build_snapshot()))
+    }
+
+    /// Captures the current in-memory `(PetState, RpgProfile)` pair for SQLite persistence.
+    pub fn capture_rpg_persistence(&self) -> Option<(PetState, RpgProfile)> {
+        self.rpg
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .as_ref()
+                    .map(|engine| (engine.pet_state().clone(), engine.profile().clone()))
+            })
+    }
 }
 
 pub struct AppState {
@@ -167,10 +204,7 @@ impl AppState {
             is_available: true,
         };
 
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x5eed_cafe_1234_5678);
+        let seed = (SystemClock.now_ms() as u64) ^ 0x5eed_cafe_1234_5678;
 
         Self {
             settings_tx,

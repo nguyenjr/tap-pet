@@ -188,7 +188,7 @@ CREATE INDEX IF NOT EXISTS idx_reminders_due
 -- 8. Rolling Notification History (mirrored toast logging opt-in; pruned to 7 days / 500 rows)
 CREATE TABLE IF NOT EXISTS notification_log (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    source        TEXT NOT NULL, -- 'reminder', 'action_center', 'rpg_milestone'
+    source        TEXT NOT NULL, -- 'reminder', 'action_center', 'rpg_milestone', 'system'
     app_name      TEXT,
     title         TEXT NOT NULL,
     body          TEXT,
@@ -215,11 +215,14 @@ All payload structs derive `ts_rs::TS` and export to `src/types/ipc.generated.ts
 | `set_mode` | `rpg_active: bool` | `()` | Toggles Companion Mode ↔ Idle RPG Mode and emits fresh `rpg:snapshot` when entering RPG Mode. |
 | `select_active_pet` | `slug: String` | `PetState` | Switches active Pet if available; if mid-wave, persists outgoing Pet and spawns a fresh Wave at incoming Pet's `current_wave`. |
 | `claim_loot` | `drop_id: u64` | `LootClaimResult` | Claims a pending RPG loot drop (`LootWaiting` state). |
-| `equip_item` | `pet_slug: String, slot: String, item_id: Option<String>` | `()` | Equips/unequips Equipment while enforcing `equipped_count <= inventory_items.quantity`. |
+| `equip_item` | `pet_slug: String, slot: String, item_id: Option<String>` | `Vec<EquippedItem>` | Equips/unequips Equipment while enforcing `equipped_count <= inventory_items.quantity`, returning the updated equipped assignments. |
+| `get_inventory` | None | `InventorySnapshot` | Returns current stackable `inventory_items` and `equipped_items` for the Settings Equipment UI. |
 | `dismiss_notification` | `card_id: String` | `()` | Dismisses the currently displayed notification card and advances the priority FIFO queue. |
 | `upsert_reminder` | `reminder: ReminderInput` | `ReminderRecord` | Creates/updates a Custom Reminder and recalculates `next_fire_at`. |
 | `delete_reminder` | `id: i64` | `()` | Deletes a Custom Reminder. |
+| `list_reminders` | None | `Vec<ReminderRecord>` | Lists all configured Custom Reminders from SQLite. |
 | `get_activity_stats` | `range_days: u32` | `ActivityStats` | Executes indexed SQLite rollups over `input_buckets` via the SQLite actor. |
+| `list_monitors` | None | `Vec<MonitorOption>` | Enumerates connected display monitors (ID, resolution, DPI scale, primary flag) for the Settings monitor selector. |
 | `open_logs_folder` | None | `()` | Opens `<app_local_data_dir>/logs/` in Windows Explorer. |
 
 ### 3.2 Tauri Events (Rust → Frontend)
@@ -233,6 +236,8 @@ All payload structs derive `ts_rs::TS` and export to `src/types/ipc.generated.ts
 | `notification:expire` | Timer expiry | `{ card_id: String }` | Animates out the active card and allows the next queued card to show. |
 | `overlay:visibility` | Fullscreen / auto-hide / tray hide | `{ visible: bool, reason: String }` | Suspends Canvas 2D `requestAnimationFrame` when `false`; triggers `rpg:snapshot` on `true`. |
 | `pets:catalog_updated` | `notify` watcher change | `Vec<DiscoveredPet>` | Updates available Pet Packs when folders are added, modified, or soft-deleted. |
+| `pet:active_changed` | Pet switch or missing-pack fallback | `PetAssetMeta` | Notifies the Overlay to load and render the newly active Pet Pack spritesheet. |
+| `settings:updated` | `update_settings` / mode or tray toggle | `AppSettings` | Broadcasts validated settings updates to open Overlay and Settings windows. |
 | `input:pulse` | Batched (250–1000 ms, optional) | `{ keys: u32, clicks: u32 }` | Lightweight activity pulse for subtle Companion reactions. |
 
 ### 3.3 Custom URI Scheme (`pet-asset://`)

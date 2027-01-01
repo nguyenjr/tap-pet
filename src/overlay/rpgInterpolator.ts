@@ -7,7 +7,11 @@ import type {
   RpgSnapshot,
   RpgTickDiff,
 } from "../types/ipc.generated";
-import type { SpriteAnimationState } from "./spriteMapper";
+import {
+  type AtlasVersion,
+  normalizeAtlasVersion,
+  type SpriteAnimationState,
+} from "./spriteMapper";
 
 export const RPG_TICK_DURATION_MS = 500;
 export const FLOATING_TEXT_DURATION_MS = 1000;
@@ -29,7 +33,7 @@ export interface InterpolatedEnemy {
   slug: string;
   displayName: string;
   spriteUrl: string;
-  atlasVersion: 1 | 2;
+  atlasVersion: AtlasVersion;
   isBoss: boolean;
   isShadowClone: boolean;
   x: number;
@@ -242,7 +246,7 @@ export class RpgInterpolator {
       slug: e.meta.slug,
       displayName: e.meta.display_name,
       spriteUrl: e.meta.sprite_url,
-      atlasVersion: e.meta.atlas_version === 2 ? 2 : 1,
+      atlasVersion: normalizeAtlasVersion(e.meta.atlas_version),
       isBoss: e.meta.is_boss,
       isShadowClone: e.meta.is_shadow_clone,
       x: lerp(e.prevX, e.targetX, alpha),

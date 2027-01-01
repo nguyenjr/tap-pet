@@ -717,6 +717,94 @@ mod win32_impl {
     }
 }
 
+const INPUT_PULSE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+const INPUT_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn flush_planned_bucket(
+    db: &crate::db::actor::DbActorHandle,
+    flush: &InputBucketFlush,
+    context: &str,
+) {
+    if let Err(err) = db
+        .flush_input_bucket(
+            flush.bucket_start,
+            flush.rpg_active,
+            flush.keys,
+            flush.clicks,
+        )
+        .await
+    {
+        tracing::warn!(%err, context, "Failed to flush input bucket");
+    }
+}
+
+/// Spawns the background loop that emits `input:pulse` events (2 Hz) and flushes
+/// aggregate input buckets to SQLite every 10 seconds or on mode transitions.
+pub fn spawn_input_flusher(app: tauri::AppHandle) {
+    use tauri::Manager;
+
+    use crate::ipc::events::emit_input_pulse;
+    use crate::state::AppState;
+    use crate::traits::{Clock, SystemClock};
+
+    let state = app.state::<AppState>();
+    let shutdown = state.shutdown.clone();
+    let mut settings_rx = state.settings_tx.subscribe();
+    let initial_rpg_active = state.current_settings().rpg.rpg_active;
+
+    tauri::async_runtime::spawn(async move {
+        let mut planner = InputBucketPlanner::new(initial_rpg_active, DEFAULT_BUCKET_INTERVAL_SECS);
+        let mut pulse_ticker = tokio::time::interval(INPUT_PULSE_INTERVAL);
+        pulse_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut flush_ticker = tokio::time::interval(INPUT_FLUSH_INTERVAL);
+        flush_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = pulse_ticker.tick() => {
+                    let state = app.state::<AppState>();
+                    let (keys, clicks) = state.raw_input.counters().drain_pulse();
+                    if keys > 0 || clicks > 0 {
+                        emit_input_pulse(&app, keys, clicks);
+                    }
+                }
+                _ = flush_ticker.tick() => {
+                    let state = app.state::<AppState>();
+                    let (keys, clicks) = state.raw_input.counters().drain_pending();
+                    if let Some(flush) = planner.plan_periodic_flush(SystemClock.now_secs(), keys, clicks) {
+                        flush_planned_bucket(&state.db, &flush, "periodic").await;
+                    }
+                }
+                changed = settings_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let state = app.state::<AppState>();
+                    let next_settings = settings_rx.borrow_and_update().clone();
+                    state
+                        .raw_input
+                        .counters()
+                        .sync_from_settings(&next_settings.input_tracking);
+
+                    if next_settings.rpg.rpg_active != planner.current_rpg_active() {
+                        let (keys, clicks) = state.raw_input.counters().drain_pending();
+                        if let Some(flush) = planner.plan_mode_change(
+                            SystemClock.now_secs(),
+                            next_settings.rpg.rpg_active,
+                            keys,
+                            clicks,
+                        ) {
+                            flush_planned_bucket(&state.db, &flush, "mode-split").await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

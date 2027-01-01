@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::assets::parser::{
+    rows_for_atlas_version, ATLAS_VERSION_V1, DEFAULT_CELL_HEIGHT, DEFAULT_CELL_WIDTH,
+    DEFAULT_COLUMNS,
+};
 use crate::db::queries::{
     ActivityStats, DailyActivityPoint, DiscoveredPet, EquippedItem, HourlyActivityPoint,
     InventoryItem, NotificationLogEntry, PetState, RpgProfile,
@@ -48,6 +52,32 @@ pub struct NotificationCard {
     pub app_name: Option<String>,
 }
 
+impl NotificationCard {
+    pub fn new(
+        card_id: String,
+        source: NotificationSource,
+        title: String,
+        body: Option<String>,
+    ) -> Self {
+        Self {
+            card_id,
+            source,
+            title,
+            body,
+            app_name: None,
+        }
+    }
+
+    pub fn system(card_id: String, title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::new(
+            card_id,
+            NotificationSource::System,
+            title.into(),
+            Some(body.into()),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct NotificationExpireEvent {
     pub card_id: String,
@@ -65,17 +95,41 @@ pub struct PetAssetMeta {
     pub rows: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+pub struct MonitorOption {
+    pub id: String,
+    pub is_primary: bool,
+    pub width: i32,
+    pub height: i32,
+    pub dpi_scale: f64,
+}
+
+impl PetAssetMeta {
+    pub fn from_discovered(pet: &DiscoveredPet) -> Self {
+        Self {
+            slug: pet.slug.clone(),
+            display_name: pet.display_name.clone(),
+            sprite_url: format!("pet-asset://localhost/{}/{}", pet.slug, pet.sprite_file),
+            atlas_version: pet.atlas_version,
+            cell_width: DEFAULT_CELL_WIDTH,
+            cell_height: DEFAULT_CELL_HEIGHT,
+            columns: DEFAULT_COLUMNS,
+            rows: rows_for_atlas_version(pet.atlas_version),
+        }
+    }
+}
+
 impl Default for PetAssetMeta {
     fn default() -> Self {
         Self {
             slug: "default".to_string(),
             display_name: "Tap Pet".to_string(),
             sprite_url: "pet-asset://localhost/default/spritesheet.png".to_string(),
-            atlas_version: 1,
-            cell_width: 192,
-            cell_height: 208,
-            columns: 8,
-            rows: 9,
+            atlas_version: ATLAS_VERSION_V1,
+            cell_width: DEFAULT_CELL_WIDTH,
+            cell_height: DEFAULT_CELL_HEIGHT,
+            columns: DEFAULT_COLUMNS,
+            rows: rows_for_atlas_version(ATLAS_VERSION_V1),
         }
     }
 }
@@ -133,6 +187,7 @@ pub fn render_typescript_bindings() -> String {
         RpgSettingsPatch::decl(),
         SettingsPatch::decl(),
         HitRect::decl(),
+        MonitorOption::decl(),
         OverlayVisibilityEvent::decl(),
         NotificationSource::decl(),
         NotificationCard::decl(),
