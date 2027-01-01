@@ -6,22 +6,42 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  workflow-security:
+    name: Workflow Security Lint (zizmor)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Audit GitHub Actions workflows with zizmor
+        uses: zizmorcore/zizmor-action@bd12b495c90993a4301c73398142281a61499af3 # v0.9.0
+
   check-windows:
     name: Build, Lint & Test (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.2.0
         with:
           node-version: "22"
           cache: "npm"
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Install frontend dependencies (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
 
       - name: TypeScript typecheck
         run: npx tsc --noEmit
@@ -32,15 +52,32 @@ jobs:
       - name: Frontend production build
         run: npm run build
 
+      - name: Lint PowerShell scripts (PSScriptAnalyzer)
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          $findings = Invoke-ScriptAnalyzer -Path scripts/register-sparse-package.ps1 -Severity Error,Warning -ExcludeRule PSAvoidUsingWriteHost
+          if ($findings) {
+            $findings | Format-Table -AutoSize
+            throw "PSScriptAnalyzer reported issues"
+          }
+
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@7b6c9437f25af95880b961596277f0d0144f7b60 # stable
         with:
           components: clippy
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@f0d9c385507567784f18378615b1527ef3e3160a # v2.7.7
         with:
           workspaces: src-tauri
+
+      - name: Audit Rust dependencies & licenses (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@9c67a829e1eb246c4f03932709e3e7f4c540916d # v2.1.4
+        with:
+          manifest-path: src-tauri/Cargo.toml
 
       - name: Rust unit & integration tests
         working-directory: src-tauri
