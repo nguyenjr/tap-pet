@@ -356,9 +356,10 @@ pub async fn import_pet_pack(
     let (target_watch_root, needs_settings_update) = match existing_watch {
         Some(dir) => (dir, false),
         None => {
-            let fallback = dirs::data_local_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("TapPet")
+            let fallback = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|e| format!("failed to resolve app local data directory: {e}"))?
                 .join("pets");
             (fallback, true)
         }

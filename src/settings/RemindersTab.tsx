@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   ActionCenterStatus,
   AppSettings,
@@ -11,6 +11,7 @@ import type { PatchSettingsFn } from "./types";
 import {
   buildReminderInput,
   epochSecsToDateTimeLocal,
+  type ReminderFormFields,
 } from "./reminderForm";
 
 interface RemindersTabProps {
@@ -53,8 +54,52 @@ function detectLocalTimezone(): string {
   }
 }
 
+const FALLBACK_TIMEZONES = [
+  "UTC",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "Europe/London",
+  "Europe/Berlin",
+  "Asia/Tokyo",
+  "Asia/Singapore",
+  "Australia/Sydney",
+];
+
+function getSupportedTimezones(): string[] {
+  try {
+    const supportedValuesOf = (
+      Intl as unknown as { supportedValuesOf?: (key: string) => string[] }
+    ).supportedValuesOf;
+    if (typeof supportedValuesOf === "function") {
+      const list = supportedValuesOf("timeZone");
+      if (list.length > 0) {
+        return list.includes("UTC") ? list : ["UTC", ...list];
+      }
+    }
+  } catch {
+    // Fall back to curated list
+  }
+  return FALLBACK_TIMEZONES;
+}
+
 function defaultOnceDateTime(): string {
   return epochSecsToDateTimeLocal(Math.floor(Date.now() / 1000) + 15 * 60);
+}
+
+function createInitialReminderForm(): ReminderFormFields {
+  return {
+    editingId: null,
+    title: "",
+    body: "",
+    scheduleType: "interval",
+    intervalMins: 30,
+    cronExpr: "09:00",
+    timezone: detectLocalTimezone(),
+    onceDateTime: defaultOnceDateTime(),
+    isEnabled: true,
+  };
 }
 
 export function RemindersTab({
@@ -66,19 +111,12 @@ export function RemindersTab({
   refreshReminders,
   onError,
 }: RemindersTabProps) {
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editingEnabled, setEditingEnabled] = useState(true);
-  const [remTitle, setRemTitle] = useState("");
-  const [remBody, setRemBody] = useState("");
-  const [remType, setRemType] = useState<ScheduleType>("interval");
-  const [remIntervalMins, setRemIntervalMins] = useState(30);
-  const [remCronExpr, setRemCronExpr] = useState("09:00");
-  const [remTimezone, setRemTimezone] = useState(detectLocalTimezone);
-  const [remOnceDateTime, setRemOnceDateTime] = useState(defaultOnceDateTime);
+  const [form, setForm] = useState<ReminderFormFields>(createInitialReminderForm);
   const [ignoredAppsInput, setIgnoredAppsInput] = useState(
     settings.notifications.ignored_apps.join(", "),
   );
   const [copiedSetupCmd, setCopiedSetupCmd] = useState(false);
+  const timezones = useMemo(() => getSupportedTimezones(), []);
 
   useEffect(() => {
     setIgnoredAppsInput(settings.notifications.ignored_apps.join(", "));
@@ -92,33 +130,26 @@ export function RemindersTab({
   const acBadge = actionCenterBadge(effectiveActionCenterStatus);
 
   const resetReminderForm = () => {
-    setEditingId(null);
-    setEditingEnabled(true);
-    setRemTitle("");
-    setRemBody("");
-    setRemType("interval");
-    setRemIntervalMins(30);
-    setRemCronExpr("09:00");
-    setRemTimezone(detectLocalTimezone());
-    setRemOnceDateTime(defaultOnceDateTime());
+    setForm(createInitialReminderForm());
   };
 
   const handleStartEditReminder = (r: ReminderRecord) => {
-    setEditingId(r.id);
-    setEditingEnabled(r.is_enabled);
-    setRemTitle(r.title);
-    setRemBody(r.body ?? "");
-    setRemType(r.schedule_type);
-    setRemIntervalMins(
-      r.interval_secs ? Math.max(1, Math.round(r.interval_secs / 60)) : 30,
-    );
-    setRemCronExpr(r.schedule_expr ?? "09:00");
-    setRemTimezone(r.timezone ?? detectLocalTimezone());
-    setRemOnceDateTime(
-      r.schedule_type === "once"
-        ? epochSecsToDateTimeLocal(r.next_fire_at)
-        : defaultOnceDateTime(),
-    );
+    setForm({
+      editingId: r.id,
+      title: r.title,
+      body: r.body ?? "",
+      scheduleType: r.schedule_type,
+      intervalMins: r.interval_secs
+        ? Math.max(1, Math.round(r.interval_secs / 60))
+        : 30,
+      cronExpr: r.schedule_expr ?? "09:00",
+      timezone: r.timezone ?? detectLocalTimezone(),
+      onceDateTime:
+        r.schedule_type === "once"
+          ? epochSecsToDateTimeLocal(r.next_fire_at)
+          : defaultOnceDateTime(),
+      isEnabled: r.is_enabled,
+    });
     onError(null);
   };
 
@@ -126,15 +157,8 @@ export function RemindersTab({
     e.preventDefault();
     const built = buildReminderInput(
       {
-        editingId,
-        title: remTitle,
-        body: remBody,
-        scheduleType: remType,
-        intervalMins: remIntervalMins,
-        cronExpr: remCronExpr,
-        timezone: remTimezone,
-        onceDateTime: remOnceDateTime,
-        isEnabled: editingId === null ? true : editingEnabled,
+        ...form,
+        isEnabled: form.editingId === null ? true : form.isEnabled,
       },
       Math.floor(Date.now() / 1000),
     );
@@ -429,8 +453,8 @@ export function RemindersTab({
                 id="rem-title"
                 type="text"
                 placeholder="Stand up and stretch"
-                value={remTitle}
-                onChange={(e) => setRemTitle(e.target.value)}
+                value={form.title}
+                onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                 required
               />
             </div>
@@ -440,31 +464,38 @@ export function RemindersTab({
                 id="rem-body"
                 type="text"
                 placeholder="Take a 2-minute walk"
-                value={remBody}
-                onChange={(e) => setRemBody(e.target.value)}
+                value={form.body}
+                onChange={(e) => setForm((f) => ({ ...f, body: e.target.value }))}
               />
             </div>
             <div className="field">
               <label htmlFor="rem-type">Schedule</label>
               <select
                 id="rem-type"
-                value={remType}
-                onChange={(e) => setRemType(e.target.value as ScheduleType)}
+                value={form.scheduleType}
+                onChange={(e) =>
+                  setForm((f) => ({
+                    ...f,
+                    scheduleType: e.target.value as ScheduleType,
+                  }))
+                }
               >
                 <option value="interval">Repeating Interval</option>
                 <option value="once">One-Time (Date &amp; Time)</option>
                 <option value="daily_cron">Daily Time / Cron</option>
               </select>
             </div>
-            {remType === "daily_cron" ? (
+            {form.scheduleType === "daily_cron" ? (
               <>
                 <div className="field">
                   <label htmlFor="rem-expr">Time (HH:MM or 5-field cron)</label>
                   <input
                     id="rem-expr"
                     type="text"
-                    value={remCronExpr}
-                    onChange={(e) => setRemCronExpr(e.target.value)}
+                    value={form.cronExpr}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, cronExpr: e.target.value }))
+                    }
                   />
                 </div>
                 <div className="field">
@@ -472,20 +503,30 @@ export function RemindersTab({
                   <input
                     id="rem-tz"
                     type="text"
+                    list="iana-timezones"
                     placeholder="e.g. America/Chicago or UTC"
-                    value={remTimezone}
-                    onChange={(e) => setRemTimezone(e.target.value)}
+                    value={form.timezone}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, timezone: e.target.value }))
+                    }
                   />
+                  <datalist id="iana-timezones">
+                    {timezones.map((tz) => (
+                      <option key={tz} value={tz} />
+                    ))}
+                  </datalist>
                 </div>
               </>
-            ) : remType === "once" ? (
+            ) : form.scheduleType === "once" ? (
               <div className="field">
                 <label htmlFor="rem-once-dt">Date &amp; Time</label>
                 <input
                   id="rem-once-dt"
                   type="datetime-local"
-                  value={remOnceDateTime}
-                  onChange={(e) => setRemOnceDateTime(e.target.value)}
+                  value={form.onceDateTime}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, onceDateTime: e.target.value }))
+                  }
                   required
                 />
               </div>
@@ -496,11 +537,12 @@ export function RemindersTab({
                   id="rem-mins"
                   type="number"
                   min={1}
-                  value={remIntervalMins}
+                  value={form.intervalMins}
                   onChange={(e) =>
-                    setRemIntervalMins(
-                      Math.max(1, parseInt(e.target.value, 10) || 15),
-                    )
+                    setForm((f) => ({
+                      ...f,
+                      intervalMins: Math.max(1, parseInt(e.target.value, 10) || 15),
+                    }))
                   }
                 />
               </div>
@@ -508,9 +550,9 @@ export function RemindersTab({
           </div>
           <div className="row-inline">
             <button type="submit" className="btn btn-primary">
-              {editingId === null ? "Add Custom Reminder" : "Save Changes"}
+              {form.editingId === null ? "Add Custom Reminder" : "Save Changes"}
             </button>
-            {editingId !== null && (
+            {form.editingId !== null && (
               <button
                 type="button"
                 className="btn"

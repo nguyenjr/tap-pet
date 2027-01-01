@@ -8,11 +8,9 @@ use tokio_util::sync::CancellationToken;
 pub fn is_display_reanchor_message(msg: u32, taskbar_created_msg: u32) -> bool {
     const WM_DISPLAYCHANGE_CODE: u32 = 0x007E;
     const WM_DPICHANGED_CODE: u32 = 0x02E0;
-    const WM_SETTINGCHANGE_CODE: u32 = 0x001A;
 
     msg == WM_DISPLAYCHANGE_CODE
         || msg == WM_DPICHANGED_CODE
-        || msg == WM_SETTINGCHANGE_CODE
         || (taskbar_created_msg != 0 && msg == taskbar_created_msg)
 }
 
@@ -21,28 +19,36 @@ pub fn is_display_reanchor_message(msg: u32, taskbar_created_msg: u32) -> bool {
 ///
 /// Top-level (rather than `HWND_MESSAGE`) is required because Windows only delivers
 /// `TaskbarCreated` and `WM_DISPLAYCHANGE` broadcasts to top-level windows.
-/// Shuts down cleanly via `PostMessageW(WM_CLOSE)` when `shutdown` is cancelled.
+/// Shuts down cleanly via `PostMessageW(WM_CLOSE)` when `shutdown` is cancelled, using an
+/// atomic HWND slot + post-create cancellation check so shutdown never races window creation.
 pub fn spawn_display_event_listener(shutdown: CancellationToken) -> Arc<Notify> {
     let notify = Arc::new(Notify::new());
 
     #[cfg(windows)]
     {
+        use std::sync::atomic::{AtomicIsize, Ordering};
+
         let notify_for_thread = Arc::clone(&notify);
-        let shutdown_for_closer = shutdown.clone();
-        let (hwnd_tx, hwnd_rx) = std::sync::mpsc::channel::<isize>();
+        let hwnd_slot = Arc::new(AtomicIsize::new(0));
+        let hwnd_for_thread = Arc::clone(&hwnd_slot);
+        let shutdown_for_thread = shutdown.clone();
+        let shutdown_for_closer = shutdown;
 
         std::thread::Builder::new()
             .name("tappet-display-events".to_string())
             .spawn(move || {
-                imp::run_display_event_loop(notify_for_thread, hwnd_tx);
+                imp::run_display_event_loop(
+                    notify_for_thread,
+                    hwnd_for_thread,
+                    shutdown_for_thread,
+                );
             })
             .ok();
 
         tauri::async_runtime::spawn(async move {
             shutdown_for_closer.cancelled().await;
-            if let Ok(hwnd_raw) = hwnd_rx.try_recv() {
-                imp::close_listener_window(hwnd_raw);
-            }
+            let hwnd_raw = hwnd_slot.load(Ordering::Acquire);
+            imp::close_listener_window(hwnd_raw);
         });
     }
 
@@ -57,11 +63,11 @@ pub fn spawn_display_event_listener(shutdown: CancellationToken) -> Arc<Notify> 
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::mpsc::Sender;
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
     use std::sync::Arc;
 
     use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -112,7 +118,11 @@ mod imp {
         }
     }
 
-    pub fn run_display_event_loop(notify: Arc<Notify>, hwnd_tx: Sender<isize>) {
+    pub fn run_display_event_loop(
+        notify: Arc<Notify>,
+        hwnd_slot: Arc<AtomicIsize>,
+        shutdown: CancellationToken,
+    ) {
         unsafe {
             let taskbar_str: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
             let registered = RegisterWindowMessageW(PCWSTR(taskbar_str.as_ptr()));
@@ -152,13 +162,21 @@ mod imp {
 
             let raw_notify = Arc::into_raw(notify);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_notify as isize);
-            let _ = hwnd_tx.send(hwnd.0 as isize);
+            hwnd_slot.store(hwnd.0 as isize, Ordering::Release);
+
+            // If shutdown cancelled while the window was being created, tear down immediately.
+            if shutdown.is_cancelled() {
+                hwnd_slot.store(0, Ordering::Release);
+                let _ = DestroyWindow(hwnd);
+                return;
+            }
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            hwnd_slot.store(0, Ordering::Release);
         }
     }
 
@@ -182,12 +200,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_display_dpi_setting_and_taskbar_created_messages() {
+    fn recognizes_display_dpi_and_taskbar_created_messages() {
         const TASKBAR_MSG: u32 = 0xC123;
         assert!(is_display_reanchor_message(0x007E, TASKBAR_MSG)); // WM_DISPLAYCHANGE
         assert!(is_display_reanchor_message(0x02E0, TASKBAR_MSG)); // WM_DPICHANGED
-        assert!(is_display_reanchor_message(0x001A, TASKBAR_MSG)); // WM_SETTINGCHANGE
         assert!(is_display_reanchor_message(TASKBAR_MSG, TASKBAR_MSG)); // TaskbarCreated
+        assert!(!is_display_reanchor_message(0x001A, TASKBAR_MSG)); // WM_SETTINGCHANGE excluded
         assert!(!is_display_reanchor_message(0x000F, TASKBAR_MSG)); // WM_PAINT
         assert!(!is_display_reanchor_message(0, 0));
     }

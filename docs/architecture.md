@@ -218,12 +218,15 @@ All payload structs derive `ts_rs::TS` and export to `src/types/ipc.generated.ts
 | `equip_item` | `pet_slug: String, slot: String, item_id: Option<String>` | `Vec<EquippedItem>` | Equips/unequips Equipment while enforcing `equipped_count <= inventory_items.quantity`, returning the updated equipped assignments. |
 | `get_inventory` | None | `InventorySnapshot` | Returns current stackable `inventory_items` and `equipped_items` for the Settings Equipment UI. |
 | `dismiss_notification` | `card_id: String` | `()` | Dismisses the currently displayed notification card and advances the priority FIFO queue. |
-| `upsert_reminder` | `reminder: ReminderInput` | `ReminderRecord` | Creates/updates a Custom Reminder and recalculates `next_fire_at`. |
+| `snooze_notification` | `card_id: String, minutes: u32` | `bool` | Dismisses an active reminder card and schedules a one-shot in-memory deferral re-entering `NotificationQueue`. |
+| `import_pet_pack` | `source_dir: String, overwrite: bool` | `ImportPetPackResult` | Validates a local Pet Pack folder, rejects bundled slug collisions, copies into the primary watch folder (`app_local_data_dir()/pets` fallback), and syncs the catalog. |
+| `upsert_reminder` | `reminder: ReminderInput` | `ReminderRecord` | Creates/updates a Custom Reminder and recalculates `next_fire_at` (rejecting past timestamps for enabled `once` reminders). |
 | `delete_reminder` | `id: i64` | `()` | Deletes a Custom Reminder. |
 | `list_reminders` | None | `Vec<ReminderRecord>` | Lists all configured Custom Reminders from SQLite. |
 | `get_activity_stats` | `range_days: u32` | `ActivityStats` | Executes indexed SQLite rollups over `input_buckets` via the SQLite actor. |
 | `list_monitors` | None | `Vec<MonitorOption>` | Enumerates connected display monitors (ID, resolution, DPI scale, primary flag) for the Settings monitor selector. |
 | `open_logs_folder` | None | `()` | Opens `<app_local_data_dir>/logs/` in Windows Explorer. |
+| `open_sparse_package_scripts_folder` | None | `()` | Opens the bundled Sparse Package scripts directory (`register-sparse-package.ps1`, `AppxManifest.xml`) in Windows Explorer. |
 
 ### 3.2 Tauri Events (Rust → Frontend)
 
@@ -235,6 +238,7 @@ All payload structs derive `ts_rs::TS` and export to `src/types/ipc.generated.ts
 | `notification:show` | Priority FIFO dequeue | `NotificationCard` | Displays 1 card above the Pet (gated by 3s typing-pause / 60s max deferral cap in Rust). |
 | `notification:expire` | Timer expiry | `{ card_id: String }` | Animates out the active card and allows the next queued card to show. |
 | `overlay:visibility` | Fullscreen / auto-hide / tray hide | `{ visible: bool, reason: String }` | Suspends Canvas 2D `requestAnimationFrame` when `false`; triggers `rpg:snapshot` on `true`. |
+| `overlay:cursor` | ~10 Hz change-only (v2 Pet, Companion Mode, <=240 px) | `{ x: f64, y: f64 }` | Ephemeral window-local logical cursor coordinates for v2 (`8×11`) cursor-tracking rows (never persisted or logged). |
 | `pets:catalog_updated` | `notify` watcher change | `Vec<DiscoveredPet>` | Updates available Pet Packs when folders are added, modified, or soft-deleted. |
 | `pet:active_changed` | Pet switch or missing-pack fallback | `PetAssetMeta` | Notifies the Overlay to load and render the newly active Pet Pack spritesheet. |
 | `settings:updated` | `update_settings` / mode or tray toggle | `AppSettings` | Broadcasts validated settings updates to open Overlay and Settings windows. |

@@ -413,19 +413,11 @@ pub fn import_pet_pack_from_dir(
     fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("failed to create destination folder: {e}"))?;
 
-    let src_manifest = source_dir.join("pet.json");
-    let dst_manifest = dest_dir.join("pet.json");
-    if fs::canonicalize(&src_manifest).ok() != fs::canonicalize(&dst_manifest).ok() {
-        fs::copy(&src_manifest, &dst_manifest)
-            .map_err(|e| format!("failed to copy pet.json: {e}"))?;
-    }
-
-    let src_sprite = source_dir.join(&parsed.sprite_file);
-    let dst_sprite = dest_dir.join(&parsed.sprite_file);
-    if fs::canonicalize(&src_sprite).ok() != fs::canonicalize(&dst_sprite).ok() {
-        fs::copy(&src_sprite, &dst_sprite)
-            .map_err(|e| format!("failed to copy spritesheet '{}': {e}", parsed.sprite_file))?;
-    }
+    copy_if_different(&source_dir.join("pet.json"), &dest_dir.join("pet.json"))?;
+    copy_if_different(
+        &source_dir.join(&parsed.sprite_file),
+        &dest_dir.join(&parsed.sprite_file),
+    )?;
 
     Ok(ImportPetPackResult {
         status: ImportPetPackStatus::Imported,
@@ -433,6 +425,13 @@ pub fn import_pet_pack_from_dir(
         display_name: parsed.display_name,
         target_dir: Some(dest_dir.to_string_lossy().to_string()),
     })
+}
+
+fn copy_if_different(src: &Path, dst: &Path) -> Result<(), String> {
+    if fs::canonicalize(src).ok() != fs::canonicalize(dst).ok() {
+        fs::copy(src, dst).map_err(|e| format!("failed to copy {}: {e}", src.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
