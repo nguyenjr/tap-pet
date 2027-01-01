@@ -10,8 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  audit-rust:
+    name: Rust Supply Chain Audit (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit Rust dependencies & licenses (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: src-tauri/Cargo.toml
+
   build-windows-installer:
     name: Build Windows NSIS Installer
+    needs: [audit-rust]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -44,11 +59,6 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-
-      - name: Audit Rust dependencies & licenses (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: src-tauri/Cargo.toml
 
       - name: Rust tests & clippy (with winrt-action-center)
         working-directory: src-tauri

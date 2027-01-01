@@ -22,6 +22,20 @@ jobs:
       - name: Audit GitHub Actions workflows with zizmor
         uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
 
+  cargo-deny:
+    name: Rust Supply Chain Audit (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit Rust dependencies & licenses (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: src-tauri/Cargo.toml
+
   check-windows:
     name: Build, Lint & Test (Windows)
     runs-on: windows-latest
@@ -73,11 +87,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-
-      - name: Audit Rust dependencies & licenses (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: src-tauri/Cargo.toml
 
       - name: Rust unit & integration tests
         working-directory: src-tauri
