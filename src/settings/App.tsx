@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ActionCenterStatus,
   ActivityStats,
@@ -34,6 +34,8 @@ export function App() {
   const [monitors, setMonitors] = useState<MonitorOption[]>([]);
   const [pets, setPets] = useState<DiscoveredPet[]>([]);
   const [activePetState, setActivePetState] = useState<PetState | null>(null);
+  const activePetRef = useRef<PetState | null>(null);
+  activePetRef.current = activePetState;
   const [rpgProfile, setRpgProfile] = useState<RpgProfile | null>(null);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [equipped, setEquipped] = useState<EquippedItem[]>([]);
@@ -111,6 +113,9 @@ export function App() {
       listen<DiscoveredPet[]>("pets:catalog_updated", (ev) => {
         setPets(ev.payload);
       }),
+      listen("pet:active_changed", () => {
+        void refreshBootstrap();
+      }),
       listen<RpgSnapshot>("rpg:snapshot", (ev) => {
         const snap = ev.payload;
         setRpgProfile((prev) =>
@@ -123,6 +128,14 @@ export function App() {
               }
             : prev,
         );
+        const current = activePetRef.current;
+        const needsRefresh =
+          !current ||
+          current.pet_slug !== snap.pet_slug ||
+          current.level !== snap.pet_level ||
+          snap.events.some(
+            (e) => e.kind === "level_up" || e.kind === "loot_claimed",
+          );
         setActivePetState((prev) =>
           prev && prev.pet_slug === snap.pet_slug
             ? {
@@ -134,6 +147,9 @@ export function App() {
               }
             : prev,
         );
+        if (needsRefresh) {
+          void refreshBootstrap();
+        }
       }),
     ];
 

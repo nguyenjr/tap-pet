@@ -11,7 +11,6 @@ pub enum CompanionAction {
     Idle,
     Wave,
     Jump,
-    ReactToNotification,
 }
 
 /// Pure state machine driving Companion Mode ambient patrol and idle transitions at 2 Hz.

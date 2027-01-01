@@ -98,11 +98,19 @@ pub fn apply_and_broadcast_settings_patch(
     state: &AppState,
     patch: SettingsPatch,
 ) -> Result<AppSettings, String> {
-    let previous = state.current_settings();
-    let mut updated = (*previous).clone();
-    updated.apply_patch(patch);
+    let (previous, updated) = {
+        let _lock = state
+            .settings_lock
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        let previous = state.current_settings();
+        let mut updated = (*previous).clone();
+        updated.apply_patch(patch);
 
-    save_atomic(&state.settings_path, &updated)?;
+        save_atomic(&state.settings_path, &updated)?;
+        let _ = state.settings_tx.send(Arc::new(updated.clone()));
+        (previous, updated)
+    };
 
     if updated.general.launch_on_startup != previous.general.launch_on_startup {
         sync_autostart_state(app, updated.general.launch_on_startup);
@@ -113,7 +121,6 @@ pub fn apply_and_broadcast_settings_patch(
         .counters()
         .sync_from_settings(&updated.input_tracking);
 
-    let _ = state.settings_tx.send(Arc::new(updated.clone()));
     state.sync_tray_labels();
     emit_settings_updated(app, updated.clone());
 
@@ -142,7 +149,12 @@ pub async fn select_active_pet(
         .ok_or_else(|| format!("Pet Pack '{slug}' is not available"))?
         .clone();
 
-    let next_meta = PetAssetMeta::from_discovered(&target);
+    let next_meta = state
+        .pet_meta_cache
+        .read()
+        .ok()
+        .and_then(|cache| cache.get(&target.slug).cloned())
+        .unwrap_or_else(|| PetAssetMeta::from_discovered(&target));
 
     let patch = SettingsPatch {
         pet: Some(PetSettingsPatch {
@@ -204,7 +216,7 @@ pub async fn claim_loot(
     };
 
     let now_secs = SystemClock.now_secs();
-    state
+    if let Err(err) = state
         .db
         .add_inventory_item(
             claimed.item_id.clone(),
@@ -213,7 +225,15 @@ pub async fn claim_loot(
             claimed.bonuses,
             now_secs,
         )
-        .await?;
+        .await
+    {
+        if let Ok(mut rpg_guard) = state.sim.rpg.lock() {
+            if let Some(engine) = rpg_guard.as_mut() {
+                engine.restore_loot(claimed);
+            }
+        }
+        return Err(err);
+    }
 
     if let Some(snap) = next_snapshot {
         emit_rpg_snapshot(&app, snap);
@@ -562,8 +582,17 @@ mod tests {
             let engine = rpg_guard.as_mut().unwrap();
             let mut rng = state.sim.rng.lock().unwrap();
             let discovered = state.sim.discovered_pets_cache.read().unwrap().clone();
+            let meta_cache = state.pet_meta_cache.read().unwrap().clone();
             for step in 0..40 {
-                let _ = engine.tick(0.15, true, &discovered, &[], 1_700_000_000 + step, &mut *rng);
+                let _ = engine.tick(
+                    0.15,
+                    true,
+                    &discovered,
+                    &meta_cache,
+                    &[],
+                    1_700_000_000 + step,
+                    &mut *rng,
+                );
             }
         }
 

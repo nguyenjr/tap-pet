@@ -1,4 +1,27 @@
-use crate::traits::{DisplayProbe, MonitorInfo, PhysicalRect, TaskbarInfo};
+use crate::traits::{DisplayProbe, MonitorInfo, PhysicalRect, TaskbarEdge, TaskbarInfo};
+
+/// Pure helper checking whether an auto-hide taskbar rectangle is currently expanded on `monitor_bounds`.
+pub fn is_auto_hide_taskbar_visible(
+    edge: TaskbarEdge,
+    tray: PhysicalRect,
+    monitor: PhysicalRect,
+) -> bool {
+    const PEEK_THRESHOLD_PX: i32 = 10;
+    match edge {
+        TaskbarEdge::Bottom | TaskbarEdge::Unknown => {
+            tray.height() > PEEK_THRESHOLD_PX && tray.top < monitor.bottom - PEEK_THRESHOLD_PX
+        }
+        TaskbarEdge::Top => {
+            tray.height() > PEEK_THRESHOLD_PX && tray.bottom > monitor.top + PEEK_THRESHOLD_PX
+        }
+        TaskbarEdge::Left => {
+            tray.width() > PEEK_THRESHOLD_PX && tray.right > monitor.left + PEEK_THRESHOLD_PX
+        }
+        TaskbarEdge::Right => {
+            tray.width() > PEEK_THRESHOLD_PX && tray.left < monitor.right - PEEK_THRESHOLD_PX
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Win32DisplayProbe;
@@ -19,11 +42,12 @@ mod imp {
         ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongW, GetWindowRect, IsWindowVisible, SetWindowLongW, SetWindowPos,
-        GWL_EXSTYLE, HWND_TOPMOST, MONITORINFOF_PRIMARY, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        FindWindowExW, FindWindowW, GetWindowLongW, GetWindowRect, IsWindowVisible,
+        SetWindowLongW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, MONITORINFOF_PRIMARY,
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
+    use super::is_auto_hide_taskbar_visible;
     use crate::traits::{MonitorInfo, PhysicalRect, TaskbarEdge, TaskbarInfo};
 
     fn wide_to_string(buf: &[u16]) -> String {
@@ -83,6 +107,58 @@ mod imp {
         monitors
     }
 
+    unsafe fn find_taskbar_rect_for_monitor(monitor: &MonitorInfo) -> Option<PhysicalRect> {
+        let to_phys = |r: RECT| PhysicalRect::new(r.left, r.top, r.right, r.bottom);
+        let overlaps_monitor = |r: PhysicalRect| {
+            const MARGIN: i32 = 16;
+            r.right > monitor.bounds.left - MARGIN
+                && r.left < monitor.bounds.right + MARGIN
+                && r.bottom > monitor.bounds.top - MARGIN
+                && r.top < monitor.bounds.bottom + MARGIN
+        };
+
+        if monitor.is_primary {
+            let tray_class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+            let hwnd = FindWindowW(PCWSTR(tray_class.as_ptr()), PCWSTR::null())
+                .unwrap_or(HWND(std::ptr::null_mut()));
+            if !hwnd.0.is_null() && IsWindowVisible(hwnd).as_bool() {
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_ok() {
+                    return Some(to_phys(r));
+                }
+            }
+            return None;
+        }
+
+        let sec_class: Vec<u16> = "Shell_SecondaryTrayWnd\0".encode_utf16().collect();
+        let mut prev = HWND(std::ptr::null_mut());
+        for _ in 0..32 {
+            let Ok(hwnd) = FindWindowExW(
+                HWND(std::ptr::null_mut()),
+                prev,
+                PCWSTR(sec_class.as_ptr()),
+                PCWSTR::null(),
+            ) else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            prev = hwnd;
+            if !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() {
+                let phys = to_phys(r);
+                if overlaps_monitor(phys) {
+                    return Some(phys);
+                }
+            }
+        }
+        None
+    }
+
     pub fn query_taskbar_state(monitor: &MonitorInfo) -> TaskbarInfo {
         unsafe {
             let mut state_data = APPBARDATA {
@@ -133,21 +209,9 @@ mod imp {
             };
 
             let visible = if auto_hide {
-                let tray_class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
-                let tray_hwnd = FindWindowW(PCWSTR(tray_class.as_ptr()), PCWSTR::null())
-                    .unwrap_or(HWND(std::ptr::null_mut()));
-                if !tray_hwnd.0.is_null() && IsWindowVisible(tray_hwnd).as_bool() {
-                    let mut tray_rect = RECT::default();
-                    if GetWindowRect(tray_hwnd, &mut tray_rect).is_ok() {
-                        // When auto-hidden at bottom, the taskbar slides down so only ~2px peeks.
-                        (tray_rect.bottom - tray_rect.top) > 10
-                            && tray_rect.top < monitor.bounds.bottom - 10
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
+                find_taskbar_rect_for_monitor(monitor)
+                    .map(|tray_rect| is_auto_hide_taskbar_visible(edge, tray_rect, monitor.bounds))
+                    .unwrap_or(false)
             } else {
                 true
             };
@@ -432,4 +496,60 @@ pub fn spawn_display_and_visibility_loop(app: tauri::AppHandle, overlay_hwnd: is
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_hide_visibility_checks_each_taskbar_edge_against_monitor_bounds() {
+        let mon = PhysicalRect::new(0, 0, 1920, 1080);
+
+        // Bottom: retracted (top at 1078) vs expanded (top at 1040)
+        assert!(!is_auto_hide_taskbar_visible(
+            TaskbarEdge::Bottom,
+            PhysicalRect::new(0, 1078, 1920, 1118),
+            mon
+        ));
+        assert!(is_auto_hide_taskbar_visible(
+            TaskbarEdge::Bottom,
+            PhysicalRect::new(0, 1040, 1920, 1080),
+            mon
+        ));
+
+        // Top: retracted (bottom at 2) vs expanded (bottom at 40)
+        assert!(!is_auto_hide_taskbar_visible(
+            TaskbarEdge::Top,
+            PhysicalRect::new(0, -38, 1920, 2),
+            mon
+        ));
+        assert!(is_auto_hide_taskbar_visible(
+            TaskbarEdge::Top,
+            PhysicalRect::new(0, 0, 1920, 40),
+            mon
+        ));
+
+        // Left & Right edges
+        assert!(!is_auto_hide_taskbar_visible(
+            TaskbarEdge::Left,
+            PhysicalRect::new(-78, 0, 2, 1080),
+            mon
+        ));
+        assert!(is_auto_hide_taskbar_visible(
+            TaskbarEdge::Left,
+            PhysicalRect::new(0, 0, 80, 1080),
+            mon
+        ));
+        assert!(!is_auto_hide_taskbar_visible(
+            TaskbarEdge::Right,
+            PhysicalRect::new(1918, 0, 1998, 1080),
+            mon
+        ));
+        assert!(is_auto_hide_taskbar_visible(
+            TaskbarEdge::Right,
+            PhysicalRect::new(1840, 0, 1920, 1080),
+            mon
+        ));
+    }
 }

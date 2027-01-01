@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
 import type {
   AppSettings,
   MonitorOption,
@@ -18,6 +19,46 @@ export function GeneralTab({
   monitors,
   patchSettings,
 }: GeneralTabProps) {
+  const [spriteScaleDraft, setSpriteScaleDraft] = useState(
+    settings.taskbar.sprite_scale,
+  );
+  const [volumeDraft, setVolumeDraft] = useState(settings.general.volume);
+  const spriteTimerRef = useRef<number | null>(null);
+  const volumeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setSpriteScaleDraft(settings.taskbar.sprite_scale);
+  }, [settings.taskbar.sprite_scale]);
+
+  useEffect(() => {
+    setVolumeDraft(settings.general.volume);
+  }, [settings.general.volume]);
+
+  useEffect(() => {
+    return () => {
+      if (spriteTimerRef.current !== null) clearTimeout(spriteTimerRef.current);
+      if (volumeTimerRef.current !== null) clearTimeout(volumeTimerRef.current);
+    };
+  }, []);
+
+  const handleSpriteScaleChange = (value: number) => {
+    setSpriteScaleDraft(value);
+    if (spriteTimerRef.current !== null) clearTimeout(spriteTimerRef.current);
+    spriteTimerRef.current = window.setTimeout(() => {
+      spriteTimerRef.current = null;
+      void patchSettings({ taskbar: { sprite_scale: value } });
+    }, 150);
+  };
+
+  const handleVolumeChange = (value: number) => {
+    setVolumeDraft(value);
+    if (volumeTimerRef.current !== null) clearTimeout(volumeTimerRef.current);
+    volumeTimerRef.current = window.setTimeout(() => {
+      volumeTimerRef.current = null;
+      void patchSettings({ general: { volume: value } });
+    }, 150);
+  };
+
   return (
     <>
       <section className="card">
@@ -82,7 +123,7 @@ export function GeneralTab({
 
           <div className="field">
             <label htmlFor="sprite-scale">
-              Sprite Scale ({Math.round(settings.taskbar.sprite_scale * 100)}%)
+              Sprite Scale ({Math.round(spriteScaleDraft * 100)}%)
             </label>
             <input
               id="sprite-scale"
@@ -90,12 +131,8 @@ export function GeneralTab({
               min={0.15}
               max={1.0}
               step={0.05}
-              value={settings.taskbar.sprite_scale}
-              onChange={(e) =>
-                void patchSettings({
-                  taskbar: { sprite_scale: parseFloat(e.target.value) },
-                })
-              }
+              value={spriteScaleDraft}
+              onChange={(e) => handleSpriteScaleChange(parseFloat(e.target.value))}
             />
           </div>
 
@@ -104,6 +141,8 @@ export function GeneralTab({
             <input
               id="vertical-offset"
               type="number"
+              min={-500}
+              max={500}
               value={settings.taskbar.vertical_offset_px}
               onChange={(e) =>
                 void patchSettings({
@@ -211,7 +250,7 @@ export function GeneralTab({
 
         <div className="field" style={{ marginTop: 10 }}>
           <label htmlFor="sound-volume">
-            Volume ({Math.round(settings.general.volume * 100)}%)
+            Volume ({Math.round(volumeDraft * 100)}%)
           </label>
           <input
             id="sound-volume"
@@ -220,12 +259,8 @@ export function GeneralTab({
             max={1}
             step={0.05}
             disabled={!settings.general.sound_enabled}
-            value={settings.general.volume}
-            onChange={(e) =>
-              void patchSettings({
-                general: { volume: parseFloat(e.target.value) },
-              })
-            }
+            value={volumeDraft}
+            onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
           />
         </div>
       </section>
@@ -235,7 +270,7 @@ export function GeneralTab({
         <button
           type="button"
           className="btn"
-          onClick={() => void invoke("open_logs_folder")}
+          onClick={() => void invoke("open_logs_folder").catch(() => {})}
         >
           Open Logs Folder
         </button>

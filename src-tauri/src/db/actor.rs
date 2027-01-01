@@ -9,9 +9,9 @@ use crate::db::queries::{
     add_inventory_item, checkpoint_wal_truncate, compute_pet_equipment_bonuses, delete_reminder,
     equip_item, flush_input_bucket, get_activity_stats, get_due_reminders, get_or_create_pet_state,
     get_rpg_profile, insert_notification_log_and_prune, list_discovered_pets, list_equipped_items,
-    list_inventory_items, list_notification_log, list_reminders, mark_reminder_fired,
-    save_pet_state, save_rpg_profile, sync_discovered_pets, upsert_reminder, ActivityStats,
-    DiscoveredPet, EquippedItem, InventoryItem, NotificationLogEntry, PetState, RpgProfile,
+    list_inventory_items, list_reminders, mark_reminder_fired, save_pet_state, save_rpg_profile,
+    sync_discovered_pets, upsert_reminder, ActivityStats, DiscoveredPet, EquippedItem,
+    InventoryItem, PetState, RpgProfile,
 };
 use crate::db::{open_file_connection, open_in_memory_connection};
 use crate::notifications::reminders::{ReminderInput, ReminderRecord};
@@ -114,10 +114,6 @@ pub enum DbCommand {
         retention_days: u32,
         retention_max_rows: u32,
         reply: oneshot::Sender<Result<i64, String>>,
-    },
-    ListNotificationLog {
-        limit: u32,
-        reply: oneshot::Sender<Result<Vec<NotificationLogEntry>, String>>,
     },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
@@ -322,11 +318,6 @@ impl DbActorHandle {
                             .map_err(|e| e.to_string());
                             let _ = reply.send(res);
                         }
-                        DbCommand::ListNotificationLog { limit, reply } => {
-                            let res =
-                                list_notification_log(&conn, limit).map_err(|e| e.to_string());
-                            let _ = reply.send(res);
-                        }
                         DbCommand::Shutdown { reply } => {
                             let res = checkpoint_wal_truncate(&conn)
                                 .map(|_| ())
@@ -349,32 +340,47 @@ impl DbActorHandle {
         })
     }
 
-    pub async fn sync_discovered_pets(
+    async fn call<T>(
         &self,
-        packs: Vec<DiscoveredPet>,
-        now_secs: i64,
-    ) -> Result<Vec<DiscoveredPet>, String> {
+        build: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DbCommand,
+    ) -> Result<T, String> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(DbCommand::SyncDiscoveredPets {
-                packs,
-                now_secs,
-                reply,
-            })
+            .send(build(reply))
             .await
             .map_err(|_| "SQLite actor channel closed".to_string())?;
         rx.await
             .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
-    pub async fn list_discovered_pets(&self) -> Result<Vec<DiscoveredPet>, String> {
+    fn call_blocking<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DbCommand,
+    ) -> Result<T, String> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(DbCommand::ListDiscoveredPets { reply })
-            .await
+            .blocking_send(build(reply))
             .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
+        rx.blocking_recv()
             .map_err(|_| "SQLite actor dropped reply".to_string())?
+    }
+
+    pub async fn sync_discovered_pets(
+        &self,
+        packs: Vec<DiscoveredPet>,
+        now_secs: i64,
+    ) -> Result<Vec<DiscoveredPet>, String> {
+        self.call(|reply| DbCommand::SyncDiscoveredPets {
+            packs,
+            now_secs,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_discovered_pets(&self) -> Result<Vec<DiscoveredPet>, String> {
+        self.call(|reply| DbCommand::ListDiscoveredPets { reply })
+            .await
     }
 
     pub async fn get_or_create_pet_state(
@@ -382,65 +388,34 @@ impl DbActorHandle {
         pet_slug: String,
         now_secs: i64,
     ) -> Result<PetState, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::GetOrCreatePetState {
-                pet_slug,
-                now_secs,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::GetOrCreatePetState {
+            pet_slug,
+            now_secs,
+            reply,
+        })
+        .await
     }
 
     pub async fn save_pet_state(&self, state: PetState) -> Result<(), String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::SavePetState { state, reply })
+        self.call(|reply| DbCommand::SavePetState { state, reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub fn save_pet_state_blocking(&self, state: PetState) -> Result<(), String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .blocking_send(DbCommand::SavePetState { state, reply })
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.blocking_recv()
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call_blocking(|reply| DbCommand::SavePetState { state, reply })
     }
 
     pub async fn get_rpg_profile(&self) -> Result<RpgProfile, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::GetRpgProfile { reply })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::GetRpgProfile { reply }).await
     }
 
     pub async fn save_rpg_profile(&self, profile: RpgProfile) -> Result<(), String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::SaveRpgProfile { profile, reply })
+        self.call(|reply| DbCommand::SaveRpgProfile { profile, reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub fn save_rpg_profile_blocking(&self, profile: RpgProfile) -> Result<(), String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .blocking_send(DbCommand::SaveRpgProfile { profile, reply })
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.blocking_recv()
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call_blocking(|reply| DbCommand::SaveRpgProfile { profile, reply })
     }
 
     pub async fn add_inventory_item(
@@ -451,43 +426,28 @@ impl DbActorHandle {
         stat_bonus: StatBonus,
         now_secs: i64,
     ) -> Result<InventoryItem, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::AddInventoryItem {
-                item_id,
-                item_type,
-                name,
-                stat_bonus,
-                now_secs,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::AddInventoryItem {
+            item_id,
+            item_type,
+            name,
+            stat_bonus,
+            now_secs,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_inventory_items(&self) -> Result<Vec<InventoryItem>, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::ListInventoryItems { reply })
+        self.call(|reply| DbCommand::ListInventoryItems { reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub async fn list_equipped_items(
         &self,
         pet_slug: Option<String>,
     ) -> Result<Vec<EquippedItem>, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::ListEquippedItems { pet_slug, reply })
+        self.call(|reply| DbCommand::ListEquippedItems { pet_slug, reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub async fn equip_item(
@@ -497,29 +457,19 @@ impl DbActorHandle {
         item_id: Option<String>,
         now_secs: i64,
     ) -> Result<Vec<EquippedItem>, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::EquipItem {
-                pet_slug,
-                slot,
-                item_id,
-                now_secs,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::EquipItem {
+            pet_slug,
+            slot,
+            item_id,
+            now_secs,
+            reply,
+        })
+        .await
     }
 
     pub async fn compute_pet_equipment_bonuses(&self, pet_slug: String) -> Result<StatBonus, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::ComputePetEquipmentBonuses { pet_slug, reply })
+        self.call(|reply| DbCommand::ComputePetEquipmentBonuses { pet_slug, reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub async fn flush_input_bucket(
@@ -532,19 +482,14 @@ impl DbActorHandle {
         if keys == 0 && clicks == 0 {
             return Ok(());
         }
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::FlushInputBucket {
-                bucket_start,
-                rpg_active,
-                keys,
-                clicks,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::FlushInputBucket {
+            bucket_start,
+            rpg_active,
+            keys,
+            clicks,
+            reply,
+        })
+        .await
     }
 
     /// Synchronous flush helper used during ordered shutdown after stopping Raw Input.
@@ -558,18 +503,13 @@ impl DbActorHandle {
         if keys == 0 && clicks == 0 {
             return Ok(());
         }
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .blocking_send(DbCommand::FlushInputBucket {
-                bucket_start,
-                rpg_active,
-                keys,
-                clicks,
-                reply,
-            })
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.blocking_recv()
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call_blocking(|reply| DbCommand::FlushInputBucket {
+            bucket_start,
+            rpg_active,
+            keys,
+            clicks,
+            reply,
+        })
     }
 
     pub async fn get_activity_stats(
@@ -577,17 +517,12 @@ impl DbActorHandle {
         range_days: u32,
         now_epoch_secs: i64,
     ) -> Result<ActivityStats, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::GetActivityStats {
-                range_days,
-                now_epoch_secs,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::GetActivityStats {
+            range_days,
+            now_epoch_secs,
+            reply,
+        })
+        .await
     }
 
     pub async fn upsert_reminder(
@@ -596,48 +531,27 @@ impl DbActorHandle {
         next_fire_at: i64,
         now_secs: i64,
     ) -> Result<ReminderRecord, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::UpsertReminder {
-                input,
-                next_fire_at,
-                now_secs,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::UpsertReminder {
+            input,
+            next_fire_at,
+            now_secs,
+            reply,
+        })
+        .await
     }
 
     pub async fn delete_reminder(&self, id: i64) -> Result<bool, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::DeleteReminder { id, reply })
+        self.call(|reply| DbCommand::DeleteReminder { id, reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub async fn list_reminders(&self) -> Result<Vec<ReminderRecord>, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::ListReminders { reply })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::ListReminders { reply }).await
     }
 
     pub async fn get_due_reminders(&self, now_secs: i64) -> Result<Vec<ReminderRecord>, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::GetDueReminders { now_secs, reply })
+        self.call(|reply| DbCommand::GetDueReminders { now_secs, reply })
             .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
     }
 
     pub async fn mark_reminder_fired(
@@ -646,18 +560,13 @@ impl DbActorHandle {
         fired_at: i64,
         next_fire_at: Option<i64>,
     ) -> Result<(), String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::MarkReminderFired {
-                id,
-                fired_at,
-                next_fire_at,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::MarkReminderFired {
+            id,
+            fired_at,
+            next_fire_at,
+            reply,
+        })
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -671,35 +580,17 @@ impl DbActorHandle {
         retention_days: u32,
         retention_max_rows: u32,
     ) -> Result<i64, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::LogNotificationAndPrune {
-                source,
-                app_name,
-                title,
-                body,
-                shown_at,
-                retention_days,
-                retention_max_rows,
-                reply,
-            })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
-    }
-
-    pub async fn list_notification_log(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<NotificationLogEntry>, String> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(DbCommand::ListNotificationLog { limit, reply })
-            .await
-            .map_err(|_| "SQLite actor channel closed".to_string())?;
-        rx.await
-            .map_err(|_| "SQLite actor dropped reply".to_string())?
+        self.call(|reply| DbCommand::LogNotificationAndPrune {
+            source,
+            app_name,
+            title,
+            body,
+            shown_at,
+            retention_days,
+            retention_max_rows,
+            reply,
+        })
+        .await
     }
 
     /// Sends `DbCommand::Shutdown`, waits for WAL truncation checkpoint, and joins the OS thread.

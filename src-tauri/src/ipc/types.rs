@@ -7,7 +7,7 @@ use crate::assets::parser::{
 };
 use crate::db::queries::{
     ActivityStats, DailyActivityPoint, DiscoveredPet, EquippedItem, HourlyActivityPoint,
-    InventoryItem, NotificationLogEntry, PetState, RpgProfile,
+    InventoryItem, PetState, RpgProfile,
 };
 use crate::notifications::action_center::ActionCenterStatus;
 use crate::notifications::reminders::{ReminderInput, ReminderRecord, ScheduleType};
@@ -204,7 +204,6 @@ pub fn render_typescript_bindings() -> String {
         ScheduleType::decl(),
         ReminderInput::decl(),
         ReminderRecord::decl(),
-        NotificationLogEntry::decl(),
         InputPulseEvent::decl(),
         PetAssetMeta::decl(),
         ImportPetPackStatus::decl(),

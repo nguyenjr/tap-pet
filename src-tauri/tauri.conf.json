@@ -40,7 +40,8 @@
       "resources/default-pet/*": "resources/default-pet/",
       "resources/slime-enemy/*": "resources/slime-enemy/",
       "../scripts/register-sparse-package.ps1": "scripts/register-sparse-package.ps1",
-      "../scripts/AppxManifest.xml": "scripts/AppxManifest.xml"
+      "../scripts/AppxManifest.xml": "scripts/AppxManifest.xml",
+      "../scripts/icons/*": "scripts/icons/"
     }
   }
 }

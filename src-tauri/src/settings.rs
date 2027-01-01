@@ -1,6 +1,9 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -396,6 +399,7 @@ impl AppSettings {
         } else {
             0.5
         };
+        self.taskbar.vertical_offset_px = self.taskbar.vertical_offset_px.clamp(-500, 500);
         self.taskbar.sprite_scale = if self.taskbar.sprite_scale.is_finite() {
             self.taskbar.sprite_scale.clamp(0.1, 2.0)
         } else {
@@ -437,7 +441,8 @@ pub fn save_atomic(path: &Path, settings: &AppSettings) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("settings.json");
-    let tmp_name = format!("{file_name}.tmp.{}", std::process::id());
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!("{file_name}.tmp.{}.{seq}", std::process::id());
     let tmp_path = path.with_file_name(tmp_name);
 
     {

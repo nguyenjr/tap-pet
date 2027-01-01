@@ -709,16 +709,15 @@ pub fn get_activity_stats(
     })
 }
 
-/// Persisted row in `notification_log`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+/// Persisted row in `notification_log` (used in retention tests).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationLogEntry {
-    #[ts(type = "number")]
     pub id: i64,
     pub source: String,
     pub app_name: Option<String>,
     pub title: String,
     pub body: Option<String>,
-    #[ts(type = "number")]
     pub shown_at: i64,
 }
 
@@ -945,6 +944,7 @@ pub fn insert_notification_log_and_prune(
 }
 
 /// Lists recent `notification_log` rows ordered newest first.
+#[cfg(test)]
 pub fn list_notification_log(
     conn: &Connection,
     limit: u32,

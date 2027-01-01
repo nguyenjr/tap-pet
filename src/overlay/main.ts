@@ -7,6 +7,7 @@ import type {
   CompanionAction,
   HitRect,
   InputPulseEvent,
+  LootClaimResult,
   NotificationCard,
   NotificationExpireEvent,
   OverlayCursorEvent,
@@ -196,9 +197,11 @@ async function initOverlay(): Promise<void> {
         }
       },
       onLootChestClicked: (dropId: number) => {
-        void invoke("claim_loot", { dropId })
-          .then(() => {
-            playChime("loot", soundEnabled, soundVolume);
+        void invoke<LootClaimResult>("claim_loot", { dropId })
+          .then((res) => {
+            if (res.claimed) {
+              playChime("loot", soundEnabled, soundVolume);
+            }
           })
           .catch((err) => {
             console.error("Failed to claim loot:", err);

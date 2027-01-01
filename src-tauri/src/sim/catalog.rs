@@ -175,12 +175,6 @@ pub const fn catalog_items() -> &'static [CatalogItem] {
     V1_EQUIPMENT_CATALOG
 }
 
-pub fn find_catalog_item(item_id: &str) -> Option<&'static CatalogItem> {
-    V1_EQUIPMENT_CATALOG
-        .iter()
-        .find(|item| item.item_id == item_id)
-}
-
 /// Returns the Equipment items eligible to drop on `wave`.
 pub fn items_for_wave(wave: u32) -> Vec<&'static CatalogItem> {
     let w = wave.max(1);

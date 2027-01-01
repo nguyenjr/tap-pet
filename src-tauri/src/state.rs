@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -166,6 +167,7 @@ impl SimRuntime {
 
 pub struct AppState {
     pub settings_tx: watch::Sender<Arc<AppSettings>>,
+    pub settings_lock: Mutex<()>,
     pub settings_path: PathBuf,
     pub settings_recovered: bool,
     pub default_pet_dir: PathBuf,
@@ -176,6 +178,7 @@ pub struct AppState {
     pub sim: SimRuntime,
     pub shutdown: CancellationToken,
     pub pet_catalog: RwLock<Vec<PetPackEntry>>,
+    pub pet_meta_cache: RwLock<HashMap<String, PetAssetMeta>>,
     pub active_pet_meta: RwLock<PetAssetMeta>,
     pub overlay: RwLock<OverlayRuntimeState>,
     pub tray_menu: RwLock<Option<TrayMenuItems>>,
@@ -206,8 +209,13 @@ impl AppState {
 
         let seed = (SystemClock.now_ms() as u64) ^ 0x5eed_cafe_1234_5678;
 
+        let mut initial_meta_cache = HashMap::new();
+        let default_meta = PetAssetMeta::default();
+        initial_meta_cache.insert(default_meta.slug.clone(), default_meta.clone());
+
         Self {
             settings_tx,
+            settings_lock: Mutex::new(()),
             settings_path: init.settings_path,
             settings_recovered: init.settings_recovered,
             default_pet_dir: init.default_pet_dir,
@@ -218,7 +226,8 @@ impl AppState {
             sim: SimRuntime::new(seed),
             shutdown: CancellationToken::new(),
             pet_catalog: RwLock::new(vec![default_pack]),
-            active_pet_meta: RwLock::new(PetAssetMeta::default()),
+            pet_meta_cache: RwLock::new(initial_meta_cache),
+            active_pet_meta: RwLock::new(default_meta),
             overlay: RwLock::new(OverlayRuntimeState::default()),
             tray_menu: RwLock::new(None),
             _log_guard: Mutex::new(init.log_guard),

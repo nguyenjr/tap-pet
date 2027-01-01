@@ -83,8 +83,6 @@ export type ReminderInput = { id: number | null, title: string, body: string | n
 
 export type ReminderRecord = { id: number, title: string, body: string | null, schedule_type: ScheduleType, schedule_expr: string | null, timezone: string | null, next_fire_at: number, interval_secs: number | null, is_enabled: boolean, last_fired_at: number | null, created_at: number, };
 
-export type NotificationLogEntry = { id: number, source: string, app_name: string | null, title: string, body: string | null, shown_at: number, };
-
 export type InputPulseEvent = { keys: number, clicks: number, };
 
 export type PetAssetMeta = { slug: string, display_name: string, sprite_url: string, atlas_version: number, cell_width: number, cell_height: number, columns: number, rows: number, };
@@ -111,7 +109,7 @@ export type InventorySnapshot = { inventory: Array<InventoryItem>, equipped: Arr
 
 export type RpgAnimState = "resting" | "marching_right" | "marching_left" | "victory" | "attacking" | "defeated" | "loot_waiting" | "charging_skill" | "boss_telegraph";
 
-export type RpgEnemyState = { id: number, slug: string, display_name: string, sprite_url: string, atlas_version: number, is_boss: boolean, is_shadow_clone: boolean, x: number, hp_current: number, hp_max: number, attack: number, defense: number, xp_reward: number, gold_reward: number, anim_state: RpgAnimState, alive: boolean, };
+export type RpgEnemyState = { id: number, slug: string, display_name: string, sprite_url: string, atlas_version: number, cell_width: number, cell_height: number, columns: number, rows: number, is_boss: boolean, is_shadow_clone: boolean, x: number, hp_current: number, hp_max: number, attack: number, defense: number, xp_reward: number, gold_reward: number, anim_state: RpgAnimState, alive: boolean, };
 
 export type PendingLootDrop = { drop_id: number, item_id: string, item_name: string, item_type: EquipmentType, bonuses: StatBonus, x: number, ticks_remaining: number, };
 
@@ -125,7 +123,7 @@ export type RpgEnemyTickDelta = { id: number, x: number, hp_current: number, ani
 
 export type RpgTickDiff = { seq: number, pet_x: number, pet_hp_current: number, pet_hp_max: number, pet_level: number, pet_xp: number, pet_xp_next: number, pet_anim_state: RpgAnimState, wave: number, gold: number, enemies: Array<RpgEnemyTickDelta>, pending_loot: PendingLootDrop | null, events: Array<CombatEvent>, };
 
-export type CompanionAction = { "kind": "patrol_to", x: number, } | { "kind": "idle" } | { "kind": "wave" } | { "kind": "jump" } | { "kind": "react_to_notification" };
+export type CompanionAction = { "kind": "patrol_to", x: number, } | { "kind": "idle" } | { "kind": "wave" } | { "kind": "jump" };
 
 export type DailyActivityPoint = { 
 /**

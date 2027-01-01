@@ -460,8 +460,15 @@ pub fn compute_next_daily_cron(
         };
 
         if !cron.matches_date(month, dom, dow) {
-            // Advance safely without overshooting midnight across a DST transition.
-            let step_secs = if hour < 22 { 3_600 } else { 1_800 };
+            // Advance safely without overshooting midnight (00:00..00:29) or a DST transition.
+            let step_secs = if hour < 22 {
+                3_600
+            } else if hour == 22 {
+                1_800
+            } else {
+                let mins_to_midnight = (60 - minute).clamp(1, 30);
+                i64::from(mins_to_midnight) * 60
+            };
             candidate += step_secs;
             continue;
         }
@@ -512,6 +519,7 @@ pub fn spawn_notification_loop(
     let shutdown = state.shutdown.clone();
     let mut settings_rx = state.settings_tx.subscribe();
     let initial_settings = state.current_settings();
+    let action_center = std::sync::Arc::new(action_center);
 
     tauri::async_runtime::spawn(async move {
         let idle_probe = Win32IdleProbe;
@@ -617,7 +625,10 @@ pub fn spawn_notification_loop(
                 if settings.notifications.action_center_mirroring
                     && action_center.capability_status() == ActionCenterStatus::Available
                 {
-                    let toasts = action_center.poll_new_notifications();
+                    let bridge = std::sync::Arc::clone(&action_center);
+                    let toasts = tokio::task::spawn_blocking(move || bridge.poll_new_notifications())
+                        .await
+                        .unwrap_or_default();
                     if !toasts.is_empty() {
                         if let Ok(mut queue) = state.notifications.queue.lock() {
                             for toast in toasts {
@@ -813,6 +824,18 @@ mod tests {
         // "*/15 * * * *" from 12:00:00 -> 12:15:00 UTC
         let next_quarter = compute_next_daily_cron("*/15 * * * *", Some("UTC"), sat_noon).unwrap();
         assert_eq!(next_quarter, sat_noon + 15 * 60);
+
+        // Regression test: Sunday 23:50 UTC -> Monday 00:15 UTC must not jump past 00:15
+        let sun_late = DateTime::parse_from_rfc3339("2026-06-07T23:50:00Z")
+            .unwrap()
+            .timestamp();
+        let mon_early = DateTime::parse_from_rfc3339("2026-06-08T00:15:00Z")
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            compute_next_daily_cron("15 0 * * 1", Some("UTC"), sun_late).unwrap(),
+            mon_early
+        );
     }
 
     #[test]

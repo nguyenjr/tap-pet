@@ -74,11 +74,18 @@ pub fn has_windows_package_identity() -> bool {
     false
 }
 
+#[cfg(all(windows, feature = "winrt-action-center"))]
+#[derive(Default)]
+struct SeenToasts {
+    initialized: bool,
+    ids: std::collections::HashSet<u32>,
+}
+
 /// Production Windows Action Center bridge with graceful degradation when unsigned or denied.
 pub struct WinRtActionCenterBridge {
     capability: ActionCenterStatus,
     #[cfg(all(windows, feature = "winrt-action-center"))]
-    seen_ids: std::sync::Mutex<std::collections::HashSet<u32>>,
+    seen_state: std::sync::Mutex<SeenToasts>,
 }
 
 impl WinRtActionCenterBridge {
@@ -90,7 +97,7 @@ impl WinRtActionCenterBridge {
             return Self {
                 capability: ActionCenterStatus::NoPackageIdentity,
                 #[cfg(all(windows, feature = "winrt-action-center"))]
-                seen_ids: std::sync::Mutex::new(std::collections::HashSet::new()),
+                seen_state: std::sync::Mutex::new(SeenToasts::default()),
             };
         }
 
@@ -100,7 +107,7 @@ impl WinRtActionCenterBridge {
             tracing::info!(?capability, "Action Center WinRT listener capability probed");
             Self {
                 capability,
-                seen_ids: std::sync::Mutex::new(std::collections::HashSet::new()),
+                seen_state: std::sync::Mutex::new(SeenToasts::default()),
             }
         }
 
@@ -128,7 +135,7 @@ impl NotificationBridge for WinRtActionCenterBridge {
 
         #[cfg(all(windows, feature = "winrt-action-center"))]
         {
-            winrt_impl::poll_toasts(&self.seen_ids)
+            winrt_impl::poll_toasts(&self.seen_state)
         }
 
         #[cfg(not(all(windows, feature = "winrt-action-center")))]
@@ -148,7 +155,7 @@ mod winrt_impl {
         UserNotificationListener, UserNotificationListenerAccessStatus,
     };
 
-    use super::{ActionCenterStatus, MirroredToast};
+    use super::{ActionCenterStatus, MirroredToast, SeenToasts};
 
     pub fn query_access_status() -> ActionCenterStatus {
         let Ok(listener) = UserNotificationListener::Current() else {
@@ -175,7 +182,7 @@ mod winrt_impl {
         }
     }
 
-    pub fn poll_toasts(seen_ids: &Mutex<HashSet<u32>>) -> Vec<MirroredToast> {
+    pub fn poll_toasts(seen_state: &Mutex<SeenToasts>) -> Vec<MirroredToast> {
         let Ok(listener) = UserNotificationListener::Current() else {
             return Vec::new();
         };
@@ -186,13 +193,27 @@ mod winrt_impl {
             return Vec::new();
         };
 
-        let mut seen = match seen_ids.lock() {
+        let mut seen = match seen_state.lock() {
             Ok(guard) => guard,
             Err(_) => return Vec::new(),
         };
 
-        let mut out = Vec::new();
         let count = list.Size().unwrap_or(0);
+        let mut current_ids = HashSet::with_capacity(count as usize);
+
+        // On the first poll, seed existing toasts so turning on mirroring never floods old alerts.
+        if !seen.initialized {
+            for i in 0..count {
+                if let Ok(id) = list.GetAt(i).and_then(|n| n.Id()) {
+                    current_ids.insert(id);
+                }
+            }
+            seen.ids = current_ids;
+            seen.initialized = true;
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
         let toast_binding_name = KnownNotificationBindings::ToastGeneric().ok();
 
         for i in 0..count {
@@ -202,7 +223,8 @@ mod winrt_impl {
             let Ok(id) = notif.Id() else {
                 continue;
             };
-            if !seen.insert(id) {
+            current_ids.insert(id);
+            if seen.ids.contains(&id) {
                 continue;
             }
 
@@ -259,6 +281,8 @@ mod winrt_impl {
             });
         }
 
+        // Replace seen IDs with currently present toasts so dismissed notifications do not leak memory.
+        seen.ids = current_ids;
         out
     }
 }

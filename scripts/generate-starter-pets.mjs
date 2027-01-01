@@ -167,42 +167,52 @@ function drawShibaFrame(row, col) {
   const CHEEK = [246, 138, 138, 180];
   const SLASH = [255, 238, 140, 235];
   const SPARKLE = [255, 244, 150, 255];
-  const HURT_TINT = [255, 96, 96, 120];
+  const CHARGE_GLOW = [100, 210, 255, 130];
+  const TELEGRAPH_TINT = [255, 96, 96, 130];
 
   let bobY = 0;
   let shiftX = 0;
   let legPhase = 0;
   let wavePaw = false;
   let slash = false;
-  let hurt = false;
+  let charging = false;
+  let telegraph = false;
   let defeated = false;
   let victory = false;
+  let waiting = false;
   let eyeDx = 0;
   let eyeDy = 0;
   let blink = row === 0 && col === 6;
 
+  // Codex/Petdex row contract (matches spriteMapper.ts & sim/rpg.rs):
+  // 0: idle/resting, 1: running-right, 2: running-left, 3: waving/victory,
+  // 4: jumping/attacking, 5: failed/defeated, 6: waiting/loot_waiting,
+  // 7: charging/charging_skill, 8: boss-telegraph, 9: look-up, 10: look-side
   if (row === 0) {
     bobY = Math.round(Math.sin(phase) * 0.8);
   } else if (row === 1 || row === 2) {
     bobY = -Math.abs(Math.round(Math.sin(phase * 2) * 1.6));
     legPhase = Math.round(Math.sin(phase * 2) * 2);
   } else if (row === 3) {
-    bobY = -Math.round(Math.abs(Math.sin(phase)) * 1);
+    bobY = -Math.round(Math.abs(Math.sin(phase)) * 2);
     wavePaw = true;
+    victory = true;
   } else if (row === 4) {
     bobY = -Math.round(Math.sin((col / (COLS - 1)) * Math.PI) * 5);
-  } else if (row === 5) {
     shiftX = col >= 2 && col <= 5 ? 3 : 0;
     slash = col >= 3 && col <= 6;
-  } else if (row === 6) {
-    shiftX = col % 2 === 0 ? -2 : 1;
-    hurt = col % 2 === 0;
-  } else if (row === 7) {
+  } else if (row === 5) {
     defeated = true;
     bobY = 3;
+  } else if (row === 6) {
+    waiting = true;
+    bobY = Math.round(Math.sin(phase) * 1.0);
+  } else if (row === 7) {
+    charging = true;
+    shiftX = col % 2 === 0 ? -1 : 1;
   } else if (row === 8) {
-    victory = true;
-    bobY = -Math.abs(Math.round(Math.sin(phase * 2) * 3));
+    telegraph = col % 2 === 0;
+    shiftX = col % 2 === 0 ? -2 : 1;
   } else if (row === 9) {
     // v2: look up
     eyeDy = -1;
@@ -265,7 +275,7 @@ function drawShibaFrame(row, col) {
   if (defeated || blink) {
     c.rect(bx - 4, hy - 1, 2, 1, EYE);
     c.rect(bx + 2, hy - 1, 2, 1, EYE);
-  } else if (hurt) {
+  } else if (telegraph) {
     c.set(bx - 4, hy - 2, EYE);
     c.set(bx - 3, hy - 1, EYE);
     c.set(bx - 4, hy, EYE);
@@ -305,20 +315,26 @@ function drawShibaFrame(row, col) {
     }
   }
 
-  // Victory sparkles
-  if (victory) {
+  // Victory / waiting sparkles
+  if (victory || waiting) {
     const sy = hy - 9 + (col % 2);
     c.set(bx - 7, sy, SPARKLE);
     c.set(bx + 7, sy + 1, SPARKLE);
     c.set(bx, sy - 2, SPARKLE);
   }
 
-  // Hurt flash overlay
-  if (hurt) {
-    c.ellipse(bx, by - 2, 7.5, 8.5, HURT_TINT);
+  // Charging aura
+  if (charging) {
+    c.ellipse(bx, by - 2, 8.0, 9.0, CHARGE_GLOW);
   }
 
-  return { cell: c, flipX: row === 1 };
+  // Boss telegraph flash overlay
+  if (telegraph) {
+    c.ellipse(bx, by - 2, 7.5, 8.5, TELEGRAPH_TINT);
+  }
+
+  // Unflipped art faces right; flip row 2 (running-left) to face left.
+  return { cell: c, flipX: row === 2 };
 }
 
 // --- Starter Enemy ("slime"): Emerald Slime (atlas v1, 8x9) ---
@@ -332,38 +348,47 @@ function drawSlimeFrame(row, col) {
   const BODY_DARK = [42, 160, 102, 245];
   const HIGHLIGHT = [184, 252, 214, 230];
   const EYE = [24, 34, 30, 255];
-  const HURT_TINT = [255, 110, 110, 120];
+  const TELEGRAPH_TINT = [255, 110, 110, 130];
+  const CHARGE_GLOW = [100, 210, 255, 120];
   const SPLASH = [148, 246, 192, 230];
 
   let squishX = 0;
   let squishY = 0;
   let bobY = 0;
   let shiftX = 0;
-  let hurt = false;
+  let charging = false;
+  let telegraph = false;
   let defeated = false;
 
-  if (row === 0) {
+  // Codex/Petdex row contract (matches spriteMapper.ts & sim/rpg.rs):
+  // 0: idle/resting, 1: running-right, 2: running-left, 3: waving/victory,
+  // 4: jumping/attacking, 5: failed/defeated, 6: waiting/loot_waiting,
+  // 7: charging/charging_skill, 8: boss-telegraph
+  if (row === 0 || row === 6) {
     squishX = Math.sin(phase) * 0.9;
     squishY = -Math.sin(phase) * 0.8;
   } else if (row === 1 || row === 2) {
     bobY = -Math.abs(Math.round(Math.sin(phase * 2) * 3));
     squishX = bobY < -1 ? -1.0 : 1.0;
     squishY = bobY < -1 ? 1.0 : -0.8;
-  } else if (row === 3 || row === 8) {
+  } else if (row === 3) {
     bobY = -Math.abs(Math.round(Math.sin(phase * 2) * 2.5));
   } else if (row === 4) {
     bobY = -Math.round(Math.sin((col / (COLS - 1)) * Math.PI) * 5);
-  } else if (row === 5) {
     shiftX = col >= 2 && col <= 5 ? 3 : 0;
     squishX = 1.5;
-  } else if (row === 6) {
-    shiftX = col % 2 === 0 ? -2 : 1;
-    hurt = col % 2 === 0;
-  } else if (row === 7) {
+  } else if (row === 5) {
     defeated = true;
     squishX = 3.0;
     squishY = -3.0;
     bobY = 4;
+  } else if (row === 7) {
+    charging = true;
+    squishX = Math.sin(phase * 2) * 1.4;
+    squishY = -Math.sin(phase * 2) * 1.2;
+  } else if (row === 8) {
+    shiftX = col % 2 === 0 ? -2 : 1;
+    telegraph = col % 2 === 0;
   }
 
   const cx = 16 + shiftX;
@@ -388,7 +413,7 @@ function drawSlimeFrame(row, col) {
   if (defeated) {
     c.rect(cx - 4, cy, 2, 1, EYE);
     c.rect(cx + 2, cy, 2, 1, EYE);
-  } else if (hurt) {
+  } else if (telegraph) {
     c.set(cx - 3, cy - 1, EYE);
     c.set(cx - 2, cy, EYE);
     c.set(cx + 3, cy - 1, EYE);
@@ -400,17 +425,22 @@ function drawSlimeFrame(row, col) {
     c.set(cx + 2, cy - 1, [255, 255, 255, 255]);
   }
 
-  // Attack droplets
-  if (row === 5 && col >= 3 && col <= 6) {
+  // Attack droplets (row 4 = attacking)
+  if (row === 4 && col >= 3 && col <= 6) {
     c.ellipse(cx + 9, cy - 1, 1.5, 1.5, SPLASH);
     c.set(cx + 11, cy + 1, SPLASH);
   }
 
-  if (hurt) {
-    c.ellipse(cx, cy, rx, ry, HURT_TINT);
+  if (charging) {
+    c.ellipse(cx, cy, rx + 0.8, ry + 0.8, CHARGE_GLOW);
   }
 
-  return { cell: c, flipX: row === 1 };
+  if (telegraph) {
+    c.ellipse(cx, cy, rx, ry, TELEGRAPH_TINT);
+  }
+
+  // Unflipped art faces right; flip row 2 (running-left) to face left.
+  return { cell: c, flipX: row === 2 };
 }
 
 function generatePack({ dirName, manifest, rows, drawFrame }) {
@@ -473,3 +503,40 @@ generatePack({
     rows: 9,
   },
 });
+
+function generateSquareLogo(size, outPath) {
+  const { cell } = drawShibaFrame(0, 0);
+  const rgba = Buffer.alloc(size * size * 4);
+  const scale = Math.max(1, Math.floor(size / Math.max(cell.w, cell.h)));
+  const ox = Math.floor((size - cell.w * scale) / 2);
+  const oy = Math.floor((size - cell.h * scale) / 2);
+
+  for (let py = 0; py < cell.h; py++) {
+    for (let px = 0; px < cell.w; px++) {
+      const sIdx = (py * cell.w + px) * 4;
+      const a = cell.pixels[sIdx + 3];
+      if (a === 0) continue;
+      for (let sy = 0; sy < scale; sy++) {
+        const dy = oy + py * scale + sy;
+        if (dy < 0 || dy >= size) continue;
+        for (let sx = 0; sx < scale; sx++) {
+          const dx = ox + px * scale + sx;
+          if (dx < 0 || dx >= size) continue;
+          const dIdx = (dy * size + dx) * 4;
+          rgba[dIdx] = cell.pixels[sIdx];
+          rgba[dIdx + 1] = cell.pixels[sIdx + 1];
+          rgba[dIdx + 2] = cell.pixels[sIdx + 2];
+          rgba[dIdx + 3] = a;
+        }
+      }
+    }
+  }
+
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const png = encodePng(size, size, rgba);
+  fs.writeFileSync(outPath, png);
+  console.log(`Generated ${path.relative(__dirname, outPath)}: ${size}x${size} (${png.length} B)`);
+}
+
+generateSquareLogo(150, path.join(__dirname, "icons", "Square150x150Logo.png"));
+generateSquareLogo(44, path.join(__dirname, "icons", "Square44x44Logo.png"));

@@ -7,24 +7,48 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-windows-installer:
-    name: Build Windows NSIS Installer
-    runs-on: windows-latest
+  audit-rust:
+    name: Rust Supply Chain Audit (cargo-deny)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit Rust dependencies & licenses (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: src-tauri/Cargo.toml
+
+  build-windows-installer:
+    name: Build Windows NSIS Installer
+    needs: [audit-rust]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: "npm"
+          package-manager-cache: false
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Install frontend dependencies (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
 
       - name: TypeScript typecheck & unit tests
         run: |
@@ -32,20 +56,27 @@ jobs:
           npx vitest run
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
       - name: Rust tests & clippy (with winrt-action-center)
         working-directory: src-tauri
         run: |
           cargo test
           cargo clippy --features winrt-action-center --all-targets -- -D warnings
+
+      - name: Prepare release artifacts directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: ./
+          format: cyclonedx-json
+          output-file: release-artifacts/tap-pet-sbom.cdx.json
+          upload-artifact: false
 
       - name: Build Windows NSIS installer (with winrt-action-center)
         shell: pwsh
@@ -55,7 +86,6 @@ jobs:
       - name: Collect release artifacts and SHA-256 checksums
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           $installers = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter "*.exe"
           if ($installers.Count -eq 0) {
             throw "No NSIS installer .exe produced"
@@ -63,14 +93,19 @@ jobs:
           foreach ($file in $installers) {
             Copy-Item $file.FullName -Destination release-artifacts/
           }
-          $hashes = Get-ChildItem -Path release-artifacts -File | Sort-Object Name | ForEach-Object {
+          $hashes = Get-ChildItem -Path release-artifacts -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
           }
           $hashes | Out-File -FilePath release-artifacts/SHA256SUMS.txt -Encoding ascii
 
+      - name: Attest build provenance for NSIS installer
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-artifacts/*.exe
+
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tap-pet-windows-nsis
           path: release-artifacts/*
@@ -79,11 +114,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
           $files = Get-ChildItem -Path release-artifacts -File | ForEach-Object { $_.FullName }
-          gh release create $tag $files `
+          gh release create $env:RELEASE_TAG $files `
             --draft `
-            --title "Tap Pet $tag" `
+            --title "Tap Pet $env:RELEASE_TAG" `
             --generate-notes
