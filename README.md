@@ -1,8 +1,16 @@
+<p align="center">
+  <img src="docs/assets/hero-banner.png" alt="Tap Pet — Taskbar Companion & Idle RPG for Windows" width="100%" />
+</p>
+
 # Tap Pet
 
 **Taskbar Companion & Idle RPG for Windows 10 / 11**
 
 Tap Pet is a lightweight Windows desktop app built with Tauri v2, Rust, and TypeScript that anchors an animated **Pet** along your taskbar—combining an ambient **Companion Mode**, a toggleable **Idle RPG Mode**, non-intrusive reminders and **Mirrored Notifications**, and privacy-first input activity tracking.
+
+<p align="center">
+  <img src="docs/assets/demo-overlay.gif" alt="Tap Pet Overlay running in Companion Mode with Hydration Reminder and Idle RPG Boss Wave combat" width="100%" />
+</p>
 
 ---
 
@@ -25,6 +33,36 @@ Tap Pet is a lightweight Windows desktop app built with Tauri v2, Rust, and Type
   - Global keystroke and click totals are captured via Win32 Raw Input (`WM_INPUT`) on a dedicated message-only thread and stored in SQLite as minute-level **Input Buckets** split by mode.
   - Key codes, characters, window titles, and cursor coordinates are discarded immediately—nothing sensitive is logged or persisted.
   - View a 365-day activity heatmap, peak hours, and RPG stats in the Settings & Stats window.
+
+---
+
+## Screenshots
+
+| Pets, Equipment & Idle RPG | 365-Day Activity Heatmap & Focus Hours |
+| :---: | :---: |
+| ![Pets & Equipment Settings](docs/assets/settings-pets-rpg.png) | ![Activity Stats & 365-Day Heatmap](docs/assets/settings-stats-heatmap.png) |
+
+<details>
+<summary>More screenshots &amp; marketing assets</summary>
+
+#### Reminders & Windows Action Center Mirroring
+![Reminders & Notifications Settings](docs/assets/settings-reminders.png)
+
+#### Shareable Social / Launch Card (16:9)
+![Tap Pet Social Card](docs/assets/social-card.png)
+
+Ready-to-use visuals live in [`docs/assets/`](docs/assets/):
+
+| Asset | Dimensions | Intended Use |
+| --- | --- | --- |
+| [`hero-banner.png`](docs/assets/hero-banner.png) | 1280×640 (2:1) | README hero header & GitHub Open Graph social preview |
+| [`social-card.png`](docs/assets/social-card.png) | 1200×675 (16:9) | X / Reddit / Product Hunt / launch posts |
+| [`demo-overlay.gif`](docs/assets/demo-overlay.gif) | 960×224 (14 fps) | Animated Companion Mode & Idle RPG Boss Wave demo |
+| [`settings-pets-rpg.png`](docs/assets/settings-pets-rpg.png) | 1680×1238 | Pets, Equipment & Pet Pack roster showcase |
+| [`settings-stats-heatmap.png`](docs/assets/settings-stats-heatmap.png) | 1680×990 | Privacy-first Activity Heatmap & Peak Focus Hours |
+| [`settings-reminders.png`](docs/assets/settings-reminders.png) | 1680×1002 | Action Center mirroring & Built-in Reminders |
+
+</details>
 
 ---
 
