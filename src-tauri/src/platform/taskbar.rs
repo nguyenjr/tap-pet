@@ -188,6 +188,19 @@ mod imp {
         }
     }
 
+    pub fn query_shell_tray_hwnd() -> Option<isize> {
+        let tray_class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            FindWindowW(PCWSTR(tray_class.as_ptr()), PCWSTR::null())
+                .unwrap_or(HWND(std::ptr::null_mut()))
+        };
+        if hwnd.0.is_null() {
+            None
+        } else {
+            Some(hwnd.0 as isize)
+        }
+    }
+
     pub fn position_overlay_window(hwnd_raw: isize, rect: PhysicalRect) {
         let hwnd = HWND(hwnd_raw as *mut c_void);
         unsafe {
@@ -253,4 +266,167 @@ pub fn position_overlay_window(hwnd_raw: isize, rect: PhysicalRect) {
     imp::position_overlay_window(hwnd_raw, rect);
     #[cfg(not(windows))]
     let _ = (hwnd_raw, rect);
+}
+
+pub fn query_shell_tray_hwnd() -> Option<isize> {
+    #[cfg(windows)]
+    {
+        imp::query_shell_tray_hwnd()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+const DISPLAY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Recomputes Overlay placement/visibility and re-anchors the window on geometry, DPI,
+/// or Explorer-restart (`Shell_TrayWnd` HWND) changes.
+pub fn sync_overlay_placement_and_visibility(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    overlay_hwnd: isize,
+    display_probe: &dyn DisplayProbe,
+    fullscreen_probe: &dyn crate::traits::FullscreenProbe,
+    initial_setup: bool,
+) {
+    use tauri::Manager;
+
+    use crate::ipc::events::{emit_overlay_visibility, emit_rpg_snapshot};
+    use crate::platform::geometry::{
+        compute_overlay_placement, select_target_monitor, OverlayVisibilityReason,
+    };
+    use crate::state::AppState;
+
+    let state = app.state::<AppState>();
+    let settings = state.current_settings();
+    let user_hidden = state
+        .overlay
+        .read()
+        .map(|o| o.user_hidden)
+        .unwrap_or(false);
+
+    let monitors = display_probe.monitors();
+    let Some(monitor) = select_target_monitor(&monitors, settings.taskbar.monitor_id.as_deref())
+    else {
+        return;
+    };
+
+    let taskbar = display_probe.taskbar_state(monitor);
+    let mut placement = compute_overlay_placement(monitor, &taskbar, &settings.taskbar);
+
+    if user_hidden {
+        placement.visible = false;
+        placement.hide_reason = Some(OverlayVisibilityReason::TrayHidden);
+    } else if placement.visible
+        && settings.general.hide_during_fullscreen
+        && fullscreen_probe.is_fullscreen_on_monitor(monitor)
+    {
+        placement.visible = false;
+        placement.hide_reason = Some(OverlayVisibilityReason::Fullscreen);
+    }
+
+    let current_tray_hwnd = query_shell_tray_hwnd();
+
+    let (reanchor_needed, visibility_changed, next_visible, next_reason) = {
+        let Ok(mut overlay) = state.overlay.write() else {
+            return;
+        };
+
+        let geom_changed = overlay
+            .placement
+            .as_ref()
+            .map(|prev| prev.rect != placement.rect || prev.dpi_scale != placement.dpi_scale)
+            .unwrap_or(true);
+        let explorer_restarted = current_tray_hwnd.is_some()
+            && overlay.last_taskbar_hwnd.is_some()
+            && overlay.last_taskbar_hwnd != current_tray_hwnd;
+        if current_tray_hwnd.is_some() {
+            overlay.last_taskbar_hwnd = current_tray_hwnd;
+        }
+
+        let vis_changed = initial_setup || overlay.visible != placement.visible;
+
+        overlay.set_placement(placement.clone());
+        overlay.visible = placement.visible;
+        overlay.hide_reason = placement.hide_reason;
+
+        (
+            geom_changed || explorer_restarted,
+            vis_changed,
+            placement.visible,
+            placement
+                .hide_reason
+                .unwrap_or(OverlayVisibilityReason::Visible)
+                .as_str()
+                .to_string(),
+        )
+    };
+
+    if reanchor_needed {
+        position_overlay_window(overlay_hwnd, placement.rect);
+    }
+
+    if visibility_changed {
+        if next_visible {
+            let _ = window.show();
+        } else {
+            let _ = window.hide();
+        }
+        emit_overlay_visibility(app, next_visible, next_reason);
+
+        // On visibility resume (false -> true) in Idle RPG Mode, emit a fresh authoritative snapshot
+        // so the frontend snaps cleanly without replaying hidden ticks.
+        if next_visible && !initial_setup && settings.rpg.rpg_active {
+            if let Some(snap) = state.sim.snapshot_rpg() {
+                emit_rpg_snapshot(app, snap);
+            }
+        }
+    }
+}
+
+/// Spawns the display topology, Explorer-restart, and fullscreen-suppression polling loop.
+pub fn spawn_display_and_visibility_loop(app: tauri::AppHandle, overlay_hwnd: isize) {
+    use tauri::Manager;
+
+    use crate::platform::fullscreen::Win32FullscreenProbe;
+    use crate::state::AppState;
+
+    let state = app.state::<AppState>();
+    let shutdown = state.shutdown.clone();
+    let mut settings_rx = state.settings_tx.subscribe();
+
+    tauri::async_runtime::spawn(async move {
+        let display_probe = Win32DisplayProbe;
+        let fullscreen_probe = Win32FullscreenProbe::new(overlay_hwnd);
+        let mut ticker = tokio::time::interval(DISPLAY_POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = ticker.tick() => {},
+                changed = settings_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+
+            let app_for_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = app_for_main.get_webview_window("overlay") {
+                    sync_overlay_placement_and_visibility(
+                        &app_for_main,
+                        &window,
+                        overlay_hwnd,
+                        &display_probe,
+                        &fullscreen_probe,
+                        false,
+                    );
+                }
+            });
+        }
+    });
 }

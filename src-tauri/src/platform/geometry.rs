@@ -32,6 +32,26 @@ pub struct PhysicalHitRect {
     pub bottom: i32,
 }
 
+/// Reason for the Overlay window's current visibility state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayVisibilityReason {
+    Visible,
+    TrayHidden,
+    Fullscreen,
+    TaskbarAutoHide,
+}
+
+impl OverlayVisibilityReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Visible => "visible",
+            Self::TrayHidden => "tray_hidden",
+            Self::Fullscreen => "fullscreen",
+            Self::TaskbarAutoHide => "taskbar_auto_hide",
+        }
+    }
+}
+
 /// Resolved physical placement and visibility for the Overlay window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayPlacement {
@@ -39,7 +59,7 @@ pub struct OverlayPlacement {
     pub rect: PhysicalRect,
     pub dpi_scale: f64,
     pub visible: bool,
-    pub hide_reason: Option<String>,
+    pub hide_reason: Option<OverlayVisibilityReason>,
 }
 
 /// Selects the target monitor by preferred stable ID, falling back to the primary monitor,
@@ -116,7 +136,7 @@ pub fn compute_overlay_placement(
         dpi_scale,
         visible: !hidden_by_auto_hide,
         hide_reason: if hidden_by_auto_hide {
-            Some("taskbar_auto_hide".to_string())
+            Some(OverlayVisibilityReason::TaskbarAutoHide)
         } else {
             None
         },
@@ -404,7 +424,10 @@ mod tests {
             },
         );
         assert!(!respected.visible);
-        assert_eq!(respected.hide_reason.as_deref(), Some("taskbar_auto_hide"));
+        assert_eq!(
+            respected.hide_reason,
+            Some(OverlayVisibilityReason::TaskbarAutoHide)
+        );
 
         let ignored = compute_overlay_placement(
             &monitor,

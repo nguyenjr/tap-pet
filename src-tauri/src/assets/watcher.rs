@@ -11,8 +11,8 @@ use crate::db::queries::DiscoveredPet;
 use crate::ipc::events::{emit_active_pet_changed, emit_pets_catalog_updated};
 use crate::ipc::protocol::PetPackEntry;
 use crate::ipc::types::{NotificationCard, PetAssetMeta};
-use crate::notifications::NotificationSource;
 use crate::settings::save_atomic;
+use crate::sim::switch_active_pet_in_rpg;
 use crate::state::AppState;
 use crate::traits::{Clock, SystemClock};
 
@@ -103,6 +103,7 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
 
     // Check active Pet fallback
     let mut active_slug = settings.pet.active_pet_slug.clone();
+    let mut fell_back = false;
     if let Some(fallback_slug) = resolve_active_pet_fallback(&active_slug, &synced) {
         let previous_slug = active_slug.clone();
         tracing::warn!(
@@ -110,6 +111,7 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
             "Active Pet Pack became unavailable; falling back to default"
         );
         active_slug = fallback_slug;
+        fell_back = true;
 
         let mut updated = (*settings).clone();
         updated.pet.active_pet_slug = active_slug.clone();
@@ -119,15 +121,13 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         let _ = state.settings_tx.send(std::sync::Arc::new(updated));
 
         state.enqueue_notification(
-            NotificationCard {
-                card_id: format!("pet-fallback-{now_secs}"),
-                source: NotificationSource::System,
-                title: "Pet Pack Unavailable".to_string(),
-                body: Some(format!(
+            NotificationCard::system(
+                format!("pet-fallback-{now_secs}"),
+                "Pet Pack Unavailable",
+                format!(
                     "'{previous_slug}' could not be found on disk. Switched to Default Pet; your progress is preserved."
-                )),
-                app_name: None,
-            },
+                ),
+            ),
             now_secs * 1_000,
         );
     }
@@ -145,7 +145,25 @@ pub async fn sync_catalog_once(app: &AppHandle) -> Result<Vec<DiscoveredPet>, St
         let changed = *guard != active_meta;
         *guard = active_meta.clone();
         if changed {
-            emit_active_pet_changed(app, active_meta);
+            emit_active_pet_changed(app, active_meta.clone());
+        }
+    }
+
+    // If the active Pet Pack fell back to default while Idle RPG is initialized,
+    // switch the RPG engine to default while preserving the missing Pet's progression.
+    if fell_back {
+        let current_settings = state.current_settings();
+        if let Err(err) = switch_active_pet_in_rpg(
+            app,
+            &state,
+            &active_meta,
+            &synced,
+            &current_settings.rpg.excluded_enemy_slugs,
+            current_settings.rpg.rpg_active,
+        )
+        .await
+        {
+            tracing::warn!(%err, "Failed to switch RPG engine to default Pet on fallback");
         }
     }
 

@@ -5,6 +5,8 @@ import {
   CODEX_DEFAULT_CELL_WIDTH,
   CODEX_DEFAULT_COLUMNS,
   getSpriteSourceRect,
+  normalizeAtlasVersion,
+  resolveCompanionCursorState,
   rowForAnimationState,
   type SpriteAtlasConfig,
 } from "./spriteMapper";
@@ -76,5 +78,21 @@ describe("spriteMapper", () => {
     expect(advanceAnimationFrame(125, 8, 8)).toBe(1);
     expect(advanceAnimationFrame(999, 8, 8)).toBe(7);
     expect(advanceAnimationFrame(1000, 8, 8)).toBe(0);
+  });
+
+  it("resolves v2 cursor-tracking states and stays idle on v1", () => {
+    expect(normalizeAtlasVersion(2)).toBe(2);
+    expect(normalizeAtlasVersion(1)).toBe(1);
+    expect(normalizeAtlasVersion(99)).toBe(1);
+
+    expect(resolveCompanionCursorState(1, 100, 10, 100, 100, 80, 80)).toBe("idle");
+    expect(resolveCompanionCursorState(2, null, null, 100, 100, 80, 80)).toBe("idle");
+    expect(resolveCompanionCursorState(2, 100, 40, 100, 100, 80, 80)).toBe(
+      "cursor-look-up",
+    );
+    expect(resolveCompanionCursorState(2, 180, 100, 100, 100, 80, 80)).toBe(
+      "cursor-look-side",
+    );
+    expect(resolveCompanionCursorState(2, 105, 100, 100, 100, 80, 80)).toBe("idle");
   });
 });

@@ -31,14 +31,24 @@ pub trait NotificationBridge: Send + Sync {
 }
 
 /// Combines OS capability status with the user's `action_center_mirroring` setting.
+///
+/// Unsigned builds (`NoPackageIdentity`) always report `NoPackageIdentity` even when
+/// `mirroring_enabled` is `false`, so Settings clearly indicates unavailability.
 pub const fn resolve_effective_action_center_status(
     capability: ActionCenterStatus,
     mirroring_enabled: bool,
 ) -> ActionCenterStatus {
-    if !mirroring_enabled {
-        ActionCenterStatus::Disabled
-    } else {
-        capability
+    match capability {
+        ActionCenterStatus::NoPackageIdentity => ActionCenterStatus::NoPackageIdentity,
+        ActionCenterStatus::Available
+        | ActionCenterStatus::PermissionDenied
+        | ActionCenterStatus::Disabled => {
+            if !mirroring_enabled {
+                ActionCenterStatus::Disabled
+            } else {
+                capability
+            }
+        }
     }
 }
 
@@ -258,14 +268,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effective_status_reports_disabled_when_user_mirroring_is_off() {
+    fn effective_status_reports_disabled_when_capable_and_mirroring_is_off() {
         assert_eq!(
             resolve_effective_action_center_status(ActionCenterStatus::Available, false),
             ActionCenterStatus::Disabled
         );
         assert_eq!(
             resolve_effective_action_center_status(ActionCenterStatus::NoPackageIdentity, false),
-            ActionCenterStatus::Disabled
+            ActionCenterStatus::NoPackageIdentity
         );
     }
 

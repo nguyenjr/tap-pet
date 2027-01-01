@@ -6,83 +6,19 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::db::queries::{ActivityStats, EquippedItem, PetState};
 use crate::ipc::events::{
-    emit_active_pet_changed, emit_companion_action, emit_notification_expire, emit_rpg_snapshot,
-    emit_settings_updated,
+    emit_active_pet_changed, emit_notification_expire, emit_rpg_snapshot, emit_settings_updated,
 };
-use crate::ipc::types::{BootstrapPayload, InventorySnapshot, PetAssetMeta};
+use crate::ipc::types::{BootstrapPayload, InventorySnapshot, MonitorOption, PetAssetMeta};
 use crate::notifications::action_center::ActionCenterStatus;
 use crate::notifications::reminders::{compute_next_fire_at, ReminderInput, ReminderRecord};
 use crate::platform::geometry::HitRect;
 use crate::platform::open_folder_in_explorer;
-use crate::settings::{
-    save_atomic, AppSettings, PetSettingsPatch, RpgSettingsPatch, SettingsPatch,
-};
-use crate::sim::companion::CompanionAction;
-use crate::sim::rpg::{LootClaimResult, RpgEngine};
+use crate::platform::taskbar::Win32DisplayProbe;
+use crate::settings::{save_atomic, AppSettings, PetSettingsPatch, SettingsPatch};
+use crate::sim::rpg::LootClaimResult;
+use crate::sim::{ensure_rpg_engine_ready, switch_active_pet_in_rpg, switch_mode};
 use crate::state::AppState;
-use crate::traits::{Clock, SystemClock};
-
-/// Ensures `state.sim.rpg` is initialized with the active Pet, Equipment bonuses, and `RpgProfile`.
-pub async fn ensure_rpg_engine_ready(state: &AppState) -> Result<(), String> {
-    let already_init = state
-        .sim
-        .rpg
-        .lock()
-        .map(|guard| guard.is_some())
-        .unwrap_or(false);
-    if already_init {
-        return Ok(());
-    }
-
-    let settings = state.current_settings();
-    let active_meta = state
-        .active_pet_meta
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let now_secs = SystemClock.now_secs();
-
-    let pet_state = state
-        .db
-        .get_or_create_pet_state(active_meta.slug.clone(), now_secs)
-        .await?;
-    let profile = state.db.get_rpg_profile().await?;
-    let bonuses = state
-        .db
-        .compute_pet_equipment_bonuses(active_meta.slug.clone())
-        .await?;
-    let discovered_pets = state.db.list_discovered_pets().await?;
-    if let Ok(mut cache) = state.sim.discovered_pets_cache.write() {
-        *cache = discovered_pets.clone();
-    }
-
-    let mut rpg_guard = state
-        .sim
-        .rpg
-        .lock()
-        .map_err(|_| "RPG engine lock poisoned".to_string())?;
-    if rpg_guard.is_none() {
-        let mut rng = state
-            .sim
-            .rng
-            .lock()
-            .map_err(|_| "RNG lock poisoned".to_string())?;
-        let engine = RpgEngine::new(
-            pet_state,
-            active_meta.display_name,
-            active_meta.sprite_url,
-            active_meta.atlas_version,
-            bonuses,
-            profile,
-            &discovered_pets,
-            &settings.rpg.excluded_enemy_slugs,
-            &mut *rng,
-        );
-        *rpg_guard = Some(engine);
-    }
-
-    Ok(())
-}
+use crate::traits::{Clock, DisplayProbe, SystemClock};
 
 pub async fn build_bootstrap_payload(state: &AppState) -> Result<BootstrapPayload, String> {
     let settings = (*state.current_settings()).clone();
@@ -108,12 +44,7 @@ pub async fn build_bootstrap_payload(state: &AppState) -> Result<BootstrapPayloa
 
     let rpg_snapshot = if settings.rpg.rpg_active {
         ensure_rpg_engine_ready(state).await?;
-        state
-            .sim
-            .rpg
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().map(|engine| engine.build_snapshot()))
+        state.sim.snapshot_rpg()
     } else {
         None
     };
@@ -185,61 +116,6 @@ pub fn apply_and_broadcast_settings_patch(
     Ok(updated)
 }
 
-/// Persists the current in-memory RPG `PetState` and `RpgProfile` milestone to SQLite
-/// when leaving Idle RPG Mode (shared by both `set_mode` IPC and the System Tray toggle).
-pub async fn persist_rpg_milestone(state: &AppState) {
-    let to_save = state
-        .sim
-        .rpg
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|e| (e.pet_state().clone(), e.profile().clone())));
-    if let Some((pet_state, profile)) = to_save {
-        if let Err(err) = state.db.save_pet_state(pet_state).await {
-            tracing::warn!(%err, "Failed to persist PetState milestone on mode switch");
-        }
-        if let Err(err) = state.db.save_rpg_profile(profile).await {
-            tracing::warn!(%err, "Failed to persist RpgProfile milestone on mode switch");
-        }
-    }
-}
-
-/// Switches between Companion Mode and Idle RPG Mode, broadcasting updated settings,
-/// emitting the initial snapshot or Companion Idle action, and persisting RPG milestones
-/// when leaving Idle RPG Mode.
-pub async fn switch_mode(
-    app: &AppHandle,
-    state: &AppState,
-    rpg_active: bool,
-) -> Result<(), String> {
-    let patch = SettingsPatch {
-        rpg: Some(RpgSettingsPatch {
-            rpg_active: Some(rpg_active),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    apply_and_broadcast_settings_patch(app, state, patch)?;
-
-    if rpg_active {
-        ensure_rpg_engine_ready(state).await?;
-        let snapshot = state
-            .sim
-            .rpg
-            .lock()
-            .ok()
-            .and_then(|mut g| g.as_mut().map(|e| e.build_snapshot()));
-        if let Some(snap) = snapshot {
-            emit_rpg_snapshot(app, snap);
-        }
-    } else {
-        persist_rpg_milestone(state).await;
-        emit_companion_action(app, CompanionAction::Idle);
-    }
-
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn set_mode(
     rpg_active: bool,
@@ -262,16 +138,7 @@ pub async fn select_active_pet(
         .ok_or_else(|| format!("Pet Pack '{slug}' is not available"))?
         .clone();
 
-    let next_meta = PetAssetMeta {
-        slug: target.slug.clone(),
-        display_name: target.display_name.clone(),
-        sprite_url: format!("pet-asset://localhost/{}/{}", target.slug, target.sprite_file),
-        atlas_version: target.atlas_version,
-        cell_width: 192,
-        cell_height: 208,
-        columns: 8,
-        rows: if target.atlas_version == 2 { 11 } else { 9 },
-    };
+    let next_meta = PetAssetMeta::from_discovered(&target);
 
     let patch = SettingsPatch {
         pet: Some(PetSettingsPatch {
@@ -287,52 +154,15 @@ pub async fn select_active_pet(
     }
     emit_active_pet_changed(&app, next_meta.clone());
 
-    let now_secs = SystemClock.now_secs();
-    let incoming_state = state
-        .db
-        .get_or_create_pet_state(target.slug.clone(), now_secs)
-        .await?;
-    let incoming_bonuses = state
-        .db
-        .compute_pet_equipment_bonuses(target.slug.clone())
-        .await?;
-
-    // If RPG engine is running, persist outgoing Pet mid-wave and spawn fresh Wave for incoming Pet
-    let switch_result = {
-        let mut rpg_guard = state
-            .sim
-            .rpg
-            .lock()
-            .map_err(|_| "RPG engine lock poisoned".to_string())?;
-        if let Some(engine) = rpg_guard.as_mut() {
-            let mut rng = state
-                .sim
-                .rng
-                .lock()
-                .map_err(|_| "RNG lock poisoned".to_string())?;
-            Some(engine.switch_pet(
-                incoming_state.clone(),
-                next_meta.display_name.clone(),
-                next_meta.sprite_url.clone(),
-                next_meta.atlas_version,
-                incoming_bonuses,
-                &discovered,
-                &updated_settings.rpg.excluded_enemy_slugs,
-                &mut *rng,
-            ))
-        } else {
-            None
-        }
-    };
-
-    if let Some((outgoing_state, snapshot)) = switch_result {
-        let _ = state.db.save_pet_state(outgoing_state).await;
-        if updated_settings.rpg.rpg_active {
-            emit_rpg_snapshot(&app, snapshot);
-        }
-    }
-
-    Ok(incoming_state)
+    switch_active_pet_in_rpg(
+        &app,
+        &state,
+        &next_meta,
+        &discovered,
+        &updated_settings.rpg.excluded_enemy_slugs,
+        updated_settings.rpg.rpg_active,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -518,6 +348,21 @@ pub async fn get_activity_stats(
 }
 
 #[tauri::command]
+pub fn list_monitors() -> Vec<MonitorOption> {
+    Win32DisplayProbe
+        .monitors()
+        .into_iter()
+        .map(|m| MonitorOption {
+            id: m.id,
+            is_primary: m.is_primary,
+            width: m.bounds.width(),
+            height: m.bounds.height(),
+            dpi_scale: m.dpi_scale,
+        })
+        .collect()
+}
+
+#[tauri::command]
 pub fn open_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
     fs::create_dir_all(&state.logs_dir)
         .map_err(|e| format!("failed to ensure logs folder exists: {e}"))?;
@@ -531,6 +376,7 @@ mod tests {
     use crate::db::actor::DbActorHandle;
     use crate::db::queries::DiscoveredPet;
     use crate::platform::raw_input::RawInputHandle;
+    use crate::sim::{ensure_rpg_engine_ready, persist_rpg_milestone};
     use crate::state::AppStateInit;
     use tempfile::tempdir;
 
@@ -590,7 +436,10 @@ mod tests {
         let state = test_app_state(ActionCenterStatus::NoPackageIdentity, false).await;
         let payload = build_bootstrap_payload(&state).await.unwrap();
 
-        assert_eq!(payload.action_center_status, ActionCenterStatus::Disabled);
+        assert_eq!(
+            payload.action_center_status,
+            ActionCenterStatus::NoPackageIdentity
+        );
         assert!(!payload.action_center_available);
     }
 

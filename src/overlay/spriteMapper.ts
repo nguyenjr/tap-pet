@@ -11,8 +11,17 @@ export type SpriteAnimationState =
   | "cursor-look-up"
   | "cursor-look-side";
 
+export type AtlasVersion = 1 | 2;
+
+export const ATLAS_VERSION_V1: AtlasVersion = 1;
+export const ATLAS_VERSION_V2: AtlasVersion = 2;
+
+export function normalizeAtlasVersion(version: number): AtlasVersion {
+  return version === ATLAS_VERSION_V2 ? ATLAS_VERSION_V2 : ATLAS_VERSION_V1;
+}
+
 export interface SpriteAtlasConfig {
-  atlasVersion: 1 | 2;
+  atlasVersion: AtlasVersion;
   cellWidth: number;
   cellHeight: number;
   columns: number;
@@ -47,14 +56,42 @@ const BASE_STATE_ROWS: Record<SpriteAnimationState, number> = {
 };
 
 export function rowForAnimationState(
-  atlasVersion: 1 | 2,
+  atlasVersion: AtlasVersion,
   state: SpriteAnimationState,
 ): number {
   const row = BASE_STATE_ROWS[state];
-  if (atlasVersion === 1 && row >= 9) {
+  if (atlasVersion === ATLAS_VERSION_V1 && row >= 9) {
     return BASE_STATE_ROWS.idle;
   }
   return row;
+}
+
+/**
+ * Resolves v2 cursor-tracking animation state (`cursor-look-up` / `cursor-look-side`)
+ * for an idle Companion Pet based on cursor position relative to the Pet's center.
+ * Always returns `"idle"` for v1 atlases or when cursor is inactive.
+ */
+export function resolveCompanionCursorState(
+  atlasVersion: AtlasVersion,
+  cursorX: number | null,
+  cursorY: number | null,
+  petCenterX: number,
+  petCenterY: number,
+  petWidth: number,
+  petHeight: number,
+): SpriteAnimationState {
+  if (atlasVersion !== ATLAS_VERSION_V2 || cursorX === null || cursorY === null) {
+    return "idle";
+  }
+  const dx = cursorX - petCenterX;
+  const dy = cursorY - petCenterY;
+  if (dy < -petHeight * 0.25 && Math.abs(dx) < petWidth * 0.9) {
+    return "cursor-look-up";
+  }
+  if (Math.abs(dx) >= petWidth * 0.25) {
+    return "cursor-look-side";
+  }
+  return "idle";
 }
 
 export function getSpriteSourceRect(
