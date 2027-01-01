@@ -390,11 +390,13 @@ pub fn sync_overlay_placement_and_visibility(
 pub fn spawn_display_and_visibility_loop(app: tauri::AppHandle, overlay_hwnd: isize) {
     use tauri::Manager;
 
+    use crate::platform::display_events::spawn_display_event_listener;
     use crate::platform::fullscreen::Win32FullscreenProbe;
     use crate::state::AppState;
 
     let state = app.state::<AppState>();
     let shutdown = state.shutdown.clone();
+    let display_notify = spawn_display_event_listener(shutdown.clone());
     let mut settings_rx = state.settings_tx.subscribe();
 
     tauri::async_runtime::spawn(async move {
@@ -406,6 +408,7 @@ pub fn spawn_display_and_visibility_loop(app: tauri::AppHandle, overlay_hwnd: is
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
+                _ = display_notify.notified() => {},
                 _ = ticker.tick() => {},
                 changed = settings_rx.changed() => {
                     if changed.is_err() {

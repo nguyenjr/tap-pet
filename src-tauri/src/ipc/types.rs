@@ -21,6 +21,7 @@ use crate::sim::rpg::{
 };
 
 pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay:visibility";
+pub const OVERLAY_CURSOR_EVENT: &str = "overlay:cursor";
 pub const PETS_CATALOG_UPDATED_EVENT: &str = "pets:catalog_updated";
 pub const NOTIFICATION_SHOW_EVENT: &str = "notification:show";
 pub const NOTIFICATION_EXPIRE_EVENT: &str = "notification:expire";
@@ -41,6 +42,12 @@ pub struct InputPulseEvent {
 pub struct OverlayVisibilityEvent {
     pub visible: bool,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+pub struct OverlayCursorEvent {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -189,6 +196,7 @@ pub fn render_typescript_bindings() -> String {
         HitRect::decl(),
         MonitorOption::decl(),
         OverlayVisibilityEvent::decl(),
+        OverlayCursorEvent::decl(),
         NotificationSource::decl(),
         NotificationCard::decl(),
         NotificationExpireEvent::decl(),

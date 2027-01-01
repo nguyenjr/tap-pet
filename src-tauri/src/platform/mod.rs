@@ -1,3 +1,4 @@
+pub mod display_events;
 pub mod fullscreen;
 pub mod geometry;
 pub mod hit_test;

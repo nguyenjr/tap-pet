@@ -280,6 +280,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("pet-asset", |ctx, request| {
             let app_handle = ctx.app_handle();
             let catalog = app_handle

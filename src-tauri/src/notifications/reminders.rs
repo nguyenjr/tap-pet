@@ -203,20 +203,24 @@ pub fn compute_next_fire_at(input: &ReminderInput, now_secs: i64) -> Result<i64,
 
     match input.schedule_type {
         ScheduleType::Once => {
-            if let Some(ts) = input.next_fire_at {
-                return Ok(ts);
-            }
-            if let Some(ref expr) = input.schedule_expr {
+            let ts = if let Some(ts) = input.next_fire_at {
+                ts
+            } else if let Some(ref expr) = input.schedule_expr {
                 let trimmed = expr.trim();
                 if let Ok(ts) = trimmed.parse::<i64>() {
-                    return Ok(ts);
+                    ts
+                } else if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+                    dt.timestamp()
+                } else {
+                    return Err(format!("invalid 'once' schedule_expr: {trimmed}"));
                 }
-                if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-                    return Ok(dt.timestamp());
-                }
-                return Err(format!("invalid 'once' schedule_expr: {trimmed}"));
+            } else {
+                return Err("once reminder requires next_fire_at or schedule_expr".to_string());
+            };
+            if input.is_enabled && ts <= now_secs {
+                return Err("one-time reminder must be scheduled in the future".to_string());
             }
-            Err("once reminder requires next_fire_at or schedule_expr".to_string())
+            Ok(ts)
         }
         ScheduleType::Interval => {
             let secs = input
@@ -815,5 +819,30 @@ mod tests {
     fn invalid_daily_cron_or_timezone_returns_error() {
         assert!(compute_next_daily_cron("25:99", Some("UTC"), 1_700_000_000).is_err());
         assert!(compute_next_daily_cron("09:00", Some("Mars/Olympus"), 1_700_000_000).is_err());
+    }
+
+    #[test]
+    fn once_reminder_rejects_past_timestamp_when_enabled_but_allows_disabling() {
+        let now = 1_700_000_000;
+        let past_enabled = ReminderInput {
+            id: None,
+            title: "Past".to_string(),
+            body: None,
+            schedule_type: ScheduleType::Once,
+            schedule_expr: None,
+            timezone: None,
+            next_fire_at: Some(now - 60),
+            interval_secs: None,
+            is_enabled: true,
+        };
+        assert!(compute_next_fire_at(&past_enabled, now).is_err());
+
+        let mut past_disabled = past_enabled.clone();
+        past_disabled.is_enabled = false;
+        assert_eq!(compute_next_fire_at(&past_disabled, now).unwrap(), now - 60);
+
+        let mut future_enabled = past_enabled;
+        future_enabled.next_fire_at = Some(now + 300);
+        assert_eq!(compute_next_fire_at(&future_enabled, now).unwrap(), now + 300);
     }
 }
