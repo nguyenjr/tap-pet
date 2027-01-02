@@ -16,6 +16,10 @@ import type {
   RpgSnapshot,
   RpgTickDiff,
 } from "../types/ipc.generated";
+import { applyTheme } from "../theme/applyTheme";
+import { playMenuSfx } from "../theme/menuAudio";
+import "../theme/themes/materia.css";
+import "./styles.css";
 import { playChime } from "./audio";
 import {
   chimeKindForNotification,
@@ -52,6 +56,15 @@ async function initOverlay(): Promise<void> {
   const progressBarEl = document.getElementById("notif-progress-bar");
 
   const bootstrap = await invoke<BootstrapPayload>("bootstrap_state");
+  let sfxConfig = {
+    ui_theme: bootstrap.settings.general.ui_theme,
+    sound_enabled: bootstrap.settings.general.sound_enabled,
+    volume: bootstrap.settings.general.volume,
+  };
+  let resolvedTheme = applyTheme(
+    bootstrap.settings.general.ui_theme,
+    bootstrap.settings.general.ui_theme_variant,
+  );
   let soundEnabled = bootstrap.settings.general.sound_enabled;
   let soundVolume = bootstrap.settings.general.volume;
   let cardDurationSecs = Math.max(
@@ -141,12 +154,20 @@ async function initOverlay(): Promise<void> {
     }
   };
 
+  const syncActiveNotificationPosition = (): void => {
+    if (renderer && notificationStore.getActive()) {
+      const { petRect, canvasWidth, canvasHeight } = renderer.getPetLayout();
+      positionAndSyncCard(petRect, canvasWidth, canvasHeight);
+    }
+  };
+
   const dismissActiveNotification = (): void => {
     const active = notificationStore.getActive();
     if (!active) {
       return;
     }
     const cardId = active.card_id;
+    playMenuSfx("cancel", sfxConfig);
     notificationStore.dismiss(cardId);
     renderActiveNotification(false);
     void invoke("dismiss_notification", { cardId }).catch((err) => {
@@ -160,6 +181,7 @@ async function initOverlay(): Promise<void> {
       return;
     }
     const cardId = active.card_id;
+    playMenuSfx("confirm", sfxConfig);
     notificationStore.dismiss(cardId);
     renderActiveNotification(false);
     void invoke("snooze_notification", { cardId, minutes }).catch((err) => {
@@ -218,7 +240,12 @@ async function initOverlay(): Promise<void> {
     rpgActive: bootstrap.settings.rpg.rpg_active,
     showHealthBars: bootstrap.settings.rpg.show_health_bars,
     showDamageNumbers: bootstrap.settings.rpg.show_damage_numbers,
+    canvasPalette: resolvedTheme.canvasPalette,
   });
+
+  if (typeof document !== "undefined" && "fonts" in document) {
+    void document.fonts.ready.then(syncActiveNotificationPosition);
+  }
 
   if (bootstrap.rpg_snapshot) {
     renderer.applyRpgSnapshot(bootstrap.rpg_snapshot);
@@ -269,6 +296,15 @@ async function initOverlay(): Promise<void> {
 
   await listen<AppSettings>("settings:updated", (event) => {
     const s = event.payload;
+    sfxConfig = {
+      ui_theme: s.general.ui_theme,
+      sound_enabled: s.general.sound_enabled,
+      volume: s.general.volume,
+    };
+    resolvedTheme = applyTheme(
+      s.general.ui_theme,
+      s.general.ui_theme_variant,
+    );
     soundEnabled = s.general.sound_enabled;
     soundVolume = s.general.volume;
     cardDurationSecs = Math.max(1, s.notifications.card_duration_secs);
@@ -277,7 +313,9 @@ async function initOverlay(): Promise<void> {
       rpgActive: s.rpg.rpg_active,
       showHealthBars: s.rpg.show_health_bars,
       showDamageNumbers: s.rpg.show_damage_numbers,
+      canvasPalette: resolvedTheme.canvasPalette,
     });
+    syncActiveNotificationPosition();
   });
 
   await listen<PetAssetMeta>("pet:active_changed", (event) => {

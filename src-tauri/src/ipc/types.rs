@@ -170,7 +170,7 @@ pub fn render_typescript_bindings() -> String {
         GeneralSettings, GeneralSettingsPatch, InputTrackingSettings, InputTrackingSettingsPatch,
         NotificationSettings, NotificationSettingsPatch, OverlayWidth, PetSettings,
         PetSettingsPatch, RpgSettings, RpgSettingsPatch, SettingsPatch, TaskbarAnchor,
-        TaskbarSettings, TaskbarSettingsPatch,
+        TaskbarSettings, TaskbarSettingsPatch, UiTheme,
     };
 
     let header = "// This file is generated from Rust IPC types via `ts-rs`.\n\
@@ -179,6 +179,7 @@ pub fn render_typescript_bindings() -> String {
     let decls = [
         TaskbarAnchor::decl(),
         OverlayWidth::decl(),
+        UiTheme::decl(),
         TaskbarSettings::decl(),
         GeneralSettings::decl(),
         PetSettings::decl(),

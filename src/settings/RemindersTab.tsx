@@ -7,6 +7,7 @@ import type {
   ReminderRecord,
   ScheduleType,
 } from "../types/ipc.generated";
+import type { MenuSfxKind } from "../theme/menuAudio";
 import type { PatchSettingsFn } from "./types";
 import {
   buildReminderInput,
@@ -22,6 +23,7 @@ interface RemindersTabProps {
   patchSettings: PatchSettingsFn;
   refreshReminders: () => Promise<void>;
   onError: (message: string | null) => void;
+  onSfx: (kind: MenuSfxKind) => void;
 }
 
 function actionCenterBadge(status: ActionCenterStatus): {
@@ -110,6 +112,7 @@ export function RemindersTab({
   patchSettings,
   refreshReminders,
   onError,
+  onSfx,
 }: RemindersTabProps) {
   const [form, setForm] = useState<ReminderFormFields>(createInitialReminderForm);
   const [ignoredAppsInput, setIgnoredAppsInput] = useState(
@@ -163,15 +166,18 @@ export function RemindersTab({
       Math.floor(Date.now() / 1000),
     );
     if (!built.ok) {
+      onSfx("error");
       onError(built.error);
       return;
     }
     try {
       await invoke("upsert_reminder", { reminder: built.input });
+      onSfx("confirm");
       resetReminderForm();
       await refreshReminders();
       onError(null);
     } catch (err) {
+      onSfx("error");
       onError(String(err));
     }
   };
@@ -199,8 +205,10 @@ export function RemindersTab({
   const handleDeleteReminder = async (id: number) => {
     try {
       await invoke("delete_reminder", { id });
+      onSfx("cancel");
       await refreshReminders();
     } catch (err) {
+      onSfx("error");
       onError(String(err));
     }
   };
@@ -250,16 +258,7 @@ export function RemindersTab({
         </div>
 
         {effectiveActionCenterStatus === "no_package_identity" && (
-          <details
-            style={{
-              marginTop: 8,
-              marginBottom: 10,
-              padding: "10px 12px",
-              borderRadius: 8,
-              background: "rgba(110, 168, 254, 0.08)",
-              border: "1px solid rgba(110, 168, 254, 0.25)",
-            }}
-          >
+          <details className="callout-box">
             <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
               How to enable Action Center Mirroring
             </summary>
@@ -269,16 +268,7 @@ export function RemindersTab({
               PowerShell, then restart Tap Pet and grant notification access in
               Windows Settings:
             </p>
-            <pre
-              style={{
-                margin: "0 0 8px",
-                padding: "8px 10px",
-                borderRadius: 6,
-                background: "rgba(0, 0, 0, 0.35)",
-                fontSize: 12,
-                overflowX: "auto",
-              }}
-            >
+            <pre className="code-block">
               <code>.\register-sparse-package.ps1</code>
             </pre>
             <div className="row-inline">
@@ -556,7 +546,10 @@ export function RemindersTab({
               <button
                 type="button"
                 className="btn"
-                onClick={resetReminderForm}
+                onClick={() => {
+                  onSfx("cancel");
+                  resetReminderForm();
+                }}
               >
                 Cancel Edit
               </button>

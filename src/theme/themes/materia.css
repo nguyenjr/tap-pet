@@ -1,0 +1,308 @@
+/* Materia UI theme — scoped strictly under :root[data-theme="materia"].
+ * Uses ONLY OFL-1.1 Silkscreen fonts from @bruceblay/materia-ui-css (Reactor7 excluded). */
+
+@font-face {
+  font-family: "Materia Silkscreen";
+  src: url("../fonts/silkscreen-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Materia Silkscreen";
+  src: url("../fonts/silkscreen-700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root[data-theme="materia"] {
+  /* Classic Blue 4-corner FF7 window gradient from @bruceblay/materia-ui-css */
+  --m-tl: #0000b0;
+  --m-tr: #000080;
+  --m-bl: #000050;
+  --m-br: #000020;
+  --m-ground: #020617;
+
+  /* 6-layer cylindrical silver-beveled frame */
+  --m-bevel:
+    inset 0 0 0 1px #181a48,
+    inset 0 0 0 2px #44466c,
+    inset 0 0 0 3px #eceef2,
+    inset 0 0 0 4px #989aa8,
+    0 0 0 1px #101016,
+    0 6px 18px rgba(0, 0, 0, 0.65);
+  --m-bevel-sm:
+    inset 0 0 0 1px #181a48,
+    inset 0 0 0 2px #eceef2,
+    inset 0 0 0 3px #7e808a,
+    0 0 0 1px #101016,
+    0 3px 8px rgba(0, 0, 0, 0.5);
+
+  /* Official Materia pixel-art white-gloved hand cursor */
+  --m-cursor-url: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACMAAAAWCAYAAABKbiVHAAAEaUlEQVR4nKWWWVMiSxCFE8UNFRBEBPdwN6YnCPUf+LMNn/TBmIcrIRqDjgsjqMgOCq7gjS+dIhBFr3Mromm6s6ry5MmTWW2TLw6Hw7n7kb1SKX2Xvxz2rwIJBHyW3W6XtrY2eX5+1nt7e7s8Pj7K3d2dpFKy+7eg7P+FAbe7zyoUbiJer8vq6ekRr9crw8PDeue5UqlIIpGQ8/Nz6erqsngWeQH13vD5Bqx0Oh9pfAd4WysQXq/Lcjqd6qxYLMrt7a24XC7x+/0yNjYmi4uLMj09LW63W66vryUajcrR0ZFsbW1JrVYTm82mjFWrVWWN/93d3VIqlcThcKi9o6MD8JLL5SSZzERs76VhfHxcZmZmZGRkRBfFYjG5ubmRwcFBmZyclGAwKLOzszIxMSEDAwPy8PAgZ2dnEo/HX+i226W3t1edA6wRDDbSCYBsNqsBrK+vy48f/0TepIlIl5aWJBQKSV9fn7JitAEjCwsLOocUwRyR4QDGuAOMiGERoNhhx+zx9PQk+XxeOjs7FVwqldI1rzQDK36/15qampKVlRUFA/1swsJAIKBsGJ3wDhsbcd3f3ysLRA0T2AEEs4DEBhCzhjnYeGZNHQxAgsEha35+XtbW1jQVRGci9vl8KlgcwAYCJWIiJNpMJqMOTk9PlQVSyh4AwAYDsERa2JeUkabNzU3Z2NiQaPQogoDrzKCDubk5WV1dVYcGDBdaMVESBXpgXF1dqUNYQZSsw55MJiUcDiuD5XJZ57AGFgAHGALZ29tTrb0qbY/HacEAeqBC8vm8qh5ApqKImIuNzIANqCdK/uPw5OREDg4OZGdnR/dhwBTzCAh2YRPQv36dRhp7koLJ5UoR+gN6gM5SqaSLjVANADYxIsQ59GO7vLzUZ4CPjo4qm7AGQwQEM6lULpJK5V4VS3NjrKepsQ/kcjmNhkhwQnq4AwThGTBUAhUHI0YzzCEIdAaTDPT1nvPmYUe8pIlooPD4+Fg7KZvzzDCNizlowGxOoyMA+hKsbG9vqw2ABNLf318v82q1aiUSsvsRIGUGYeHQlGatVtOLrlsoFF51Ucqd96SPOQDnTrXRk2CUZ44H5sEUmhsaGmJvK5NpDcj+x7DLRBbjuFgsavkCjP+mizIAQUeGEfRBWg8PD7WiTM9AQ+l0Wp9hhkoDzEupF1qnyRyELCRKcp1IJLQEyT2Chg30gCihnh5Cc6Ry0A0lairp4uJC13E0mCZJVbEPgv5QM/xwIsfjcWt/f1+Wl5eVagAQCdpBJzzzH8oRNCwyDxtskE7mwKzpsNjQGeyxBvunYEhVOLy3Wy6Xtd9ks1ndnFQZEKTB9AeqjVTBBOkwzzDHfEBwCouIRYoAg6hjsYR22lZg3pzaodA3y3wymCPeCJroqBzeezwePXFhB+AEEYn8rH+j4LT5q/DT0m5+gQae/hxo5iDjYlBN5hQnevQBawA1emh0+NWvvZYfV9JicKDiHMZ+/z5/87X2FeefgvlsNIL9v86bx790clZBWWtmdwAAAABJRU5ErkJggg==");
+
+  --bg: var(--m-ground);
+  --surface:
+    radial-gradient(circle at 0% 0%, var(--m-tl) 0%, transparent 65%),
+    radial-gradient(circle at 100% 0%, var(--m-tr) 0%, transparent 65%),
+    radial-gradient(circle at 0% 100%, var(--m-bl) 0%, transparent 65%),
+    linear-gradient(135deg, var(--m-tl), var(--m-br));
+  --surface-alt: linear-gradient(160deg, var(--m-tr), var(--m-br));
+  --border: #eceef2;
+  --border-subtle: rgba(236, 238, 242, 0.25);
+  --text: #f0f0f4;
+  --text-muted: #c4ccdf;
+  --accent: #38c8e8;
+  --accent-strong: #0e7490;
+  --accent-hover: #155e75;
+  --accent-soft: rgba(56, 200, 232, 0.2);
+  --accent-text: #7cf4ff;
+  --success: #5ce46c;
+  --warning: #f0e442;
+  --danger: #e83838;
+  --input-bg: rgba(2, 6, 23, 0.65);
+  --thumb-bg: rgba(0, 0, 0, 0.35);
+  --callout-bg: rgba(0, 0, 0, 0.3);
+  --callout-border: rgba(236, 238, 242, 0.4);
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-pill: 4px;
+  --shadow-card: var(--m-bevel);
+  --font-heading: "Materia Silkscreen", Consolas, monospace;
+  --font-body: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --xp-fill: linear-gradient(90deg, #2444dc 0%, #6088f4 55%, #c4ccff 100%);
+  --heatmap-0: rgba(0, 0, 32, 0.72);
+  --heatmap-1: #0b3b75;
+  --heatmap-2: #0e7490;
+  --heatmap-3: #38c8e8;
+  --heatmap-4: #7cf4ff;
+  --heatmap-border: rgba(236, 238, 242, 0.16);
+  --hour-bar-fill: linear-gradient(180deg, #7cf4ff, #2444dc);
+
+  /* Overlay notification card tokens */
+  --notif-font-display: "Materia Silkscreen", Consolas, monospace;
+  --notif-font-body: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --notif-bg: var(--surface);
+  --notif-border: #eceef2;
+  --notif-shadow: var(--m-bevel);
+  --notif-radius: 6px;
+  --notif-text: #f0f0f4;
+  --notif-close: #c4ccdf;
+  --notif-body: #e2e8f0;
+  --notif-btn-text: #f0f0f4;
+  --notif-btn-bg: rgba(0, 0, 0, 0.35);
+  --notif-btn-hover: rgba(56, 200, 232, 0.25);
+  --notif-btn-border: #eceef2;
+  --notif-btn-radius: 4px;
+  --notif-track: rgba(255, 255, 255, 0.14);
+  --notif-progress: var(--accent);
+}
+
+/* 5 additional Materia Theme Variants */
+:root[data-theme="materia"][data-theme-variant="mako"] {
+  --m-tl: #007458;
+  --m-tr: #005442;
+  --m-bl: #003428;
+  --m-br: #001812;
+  --m-ground: #02110e;
+  --accent: #5cecb0;
+  --accent-strong: #059669;
+  --accent-hover: #047857;
+  --accent-soft: rgba(92, 236, 176, 0.2);
+  --accent-text: #b8fcf4;
+  --heatmap-1: #064e3b;
+  --heatmap-2: #059669;
+  --heatmap-3: #34d399;
+  --heatmap-4: #b8fcf4;
+  --hour-bar-fill: linear-gradient(180deg, #b8fcf4, #059669);
+}
+
+:root[data-theme="materia"][data-theme-variant="crimson"] {
+  --m-tl: #941628;
+  --m-tr: #6e1020;
+  --m-bl: #440814;
+  --m-br: #20040a;
+  --m-ground: #120205;
+  --accent: #fda4af;
+  --accent-strong: #be123c;
+  --accent-hover: #9f1239;
+  --accent-soft: rgba(253, 164, 175, 0.2);
+  --accent-text: #ffe4e6;
+  --heatmap-1: #5c0c16;
+  --heatmap-2: #be123c;
+  --heatmap-3: #fb7185;
+  --heatmap-4: #fecdd3;
+  --hour-bar-fill: linear-gradient(180deg, #fda4af, #be123c);
+}
+
+:root[data-theme="materia"][data-theme-variant="amethyst"] {
+  --m-tl: #5c1c94;
+  --m-tr: #421270;
+  --m-bl: #280a48;
+  --m-br: #120424;
+  --m-ground: #090315;
+  --accent: #d8b4fe;
+  --accent-strong: #7e22ce;
+  --accent-hover: #6b21a8;
+  --accent-soft: rgba(216, 180, 254, 0.2);
+  --accent-text: #f3e8ff;
+  --heatmap-1: #3b0764;
+  --heatmap-2: #7e22ce;
+  --heatmap-3: #c084fc;
+  --heatmap-4: #f3e8ff;
+  --hour-bar-fill: linear-gradient(180deg, #d8b4fe, #7e22ce);
+}
+
+:root[data-theme="materia"][data-theme-variant="midnight"] {
+  --m-tl: #242636;
+  --m-tr: #181a26;
+  --m-bl: #10121c;
+  --m-br: #06070c;
+  --m-ground: #030508;
+  --accent: #93c5fd;
+  --accent-strong: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(147, 197, 253, 0.2);
+  --accent-text: #dbeafe;
+  --heatmap-1: #1e293b;
+  --heatmap-2: #3b82f6;
+  --heatmap-3: #93c5fd;
+  --heatmap-4: #dbeafe;
+  --hour-bar-fill: linear-gradient(180deg, #93c5fd, #2563eb);
+}
+
+:root[data-theme="materia"][data-theme-variant="gold"] {
+  --m-tl: #8a6410;
+  --m-tr: #684a0c;
+  --m-bl: #402c06;
+  --m-br: #1e1402;
+  --m-ground: #120901;
+  --accent: #f0e442;
+  --accent-strong: #ca8a04;
+  --accent-hover: #a16207;
+  --accent-soft: rgba(240, 228, 66, 0.2);
+  --accent-text: #fef08a;
+  --heatmap-1: #713f12;
+  --heatmap-2: #ca8a04;
+  --heatmap-3: #facc15;
+  --heatmap-4: #fef08a;
+  --hour-bar-fill: linear-gradient(180deg, #f0e442, #ca8a04);
+}
+
+/* Materia window chrome & display typography */
+:root[data-theme="materia"] .settings-header,
+:root[data-theme="materia"] .tabs-bar {
+  border-bottom: none;
+  box-shadow: var(--m-bevel-sm);
+  background: var(--surface);
+}
+
+:root[data-theme="materia"] .card {
+  border: none;
+  padding: 18px;
+}
+
+:root[data-theme="materia"] .stat-box,
+:root[data-theme="materia"] .pet-card,
+:root[data-theme="materia"] .reminder-item,
+:root[data-theme="materia"] .theme-card {
+  border: none;
+  box-shadow: var(--m-bevel-sm);
+  background: var(--surface);
+}
+
+:root[data-theme="materia"] .pet-card.active,
+:root[data-theme="materia"] .theme-card.active {
+  box-shadow:
+    inset 0 0 0 1px #101016,
+    inset 0 0 0 2px var(--accent),
+    inset 0 0 0 3px #eceef2,
+    0 0 12px var(--accent-soft);
+}
+
+:root[data-theme="materia"] .btn,
+:root[data-theme="materia"] .mode-pill {
+  border: none;
+  box-shadow: var(--m-bevel-sm);
+}
+
+:root[data-theme="materia"] .settings-brand h1,
+:root[data-theme="materia"] .card h2,
+:root[data-theme="materia"] .tab-btn,
+:root[data-theme="materia"] .btn,
+:root[data-theme="materia"] .mode-pill,
+:root[data-theme="materia"] .badge,
+:root[data-theme="materia"] .stat-value,
+:root[data-theme="materia"] .variant-pill,
+:root[data-theme="materia"] .notif-title,
+:root[data-theme="materia"] .notif-snooze-btn {
+  text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.9);
+  letter-spacing: 0.03em;
+}
+
+:root[data-theme="materia"] .card h2 {
+  color: var(--accent);
+  font-size: 13px;
+}
+
+:root[data-theme="materia"] #notification-card {
+  border: none;
+  padding: 12px 14px 14px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* White-gloved hand pointer on navigation & action targets only */
+@keyframes materia-cursor-bob {
+  0%,
+  100% {
+    transform: translateY(-50%) translateX(0);
+  }
+  50% {
+    transform: translateY(-50%) translateX(-3px);
+  }
+}
+
+:root[data-theme="materia"] .tab-btn.active {
+  padding-left: 34px;
+}
+
+:root[data-theme="materia"] .variant-pill.active {
+  padding-left: 30px;
+}
+
+:root[data-theme="materia"] .tab-btn.active::before,
+:root[data-theme="materia"] .btn:not(:disabled):hover::before,
+:root[data-theme="materia"] .mode-pill:hover::before,
+:root[data-theme="materia"] .pet-card.active::before,
+:root[data-theme="materia"] .theme-card.active::before,
+:root[data-theme="materia"] .variant-pill.active::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 22px;
+  height: 14px;
+  pointer-events: none;
+  background-image: var(--m-cursor-url);
+  background-repeat: no-repeat;
+  background-size: contain;
+  image-rendering: pixelated;
+  animation: materia-cursor-bob 0.8s ease-in-out infinite;
+}
+
+:root[data-theme="materia"] .btn:not(:disabled):hover,
+:root[data-theme="materia"] .mode-pill:hover {
+  padding-left: 32px;
+}
+
+:root[data-theme="materia"] .pet-card.active::before,
+:root[data-theme="materia"] .theme-card.active::before {
+  left: -12px;
+  top: 22px;
+  transform: none;
+  animation: none;
+}

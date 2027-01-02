@@ -1,13 +1,8 @@
+import { playToneSequence, type ToneNote } from "../theme/webAudio";
+
 export type ChimeKind = "reminder" | "loot" | "level_up" | "subtle";
 
-interface ChimeNote {
-  freqHz: number;
-  startOffsetSec: number;
-  durationSec: number;
-  type: OscillatorType;
-}
-
-const CHIME_PATTERNS: Record<ChimeKind, readonly ChimeNote[]> = {
+const CHIME_PATTERNS: Record<ChimeKind, readonly ToneNote[]> = {
   // Warm two-note ascending fifth
   reminder: [
     { freqHz: 523.25, startOffsetSec: 0, durationSec: 0.16, type: "sine" },
@@ -32,28 +27,6 @@ const CHIME_PATTERNS: Record<ChimeKind, readonly ChimeNote[]> = {
   ],
 };
 
-let sharedAudioCtx: AudioContext | null = null;
-
-function getAudioContext(): AudioContext | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const Ctor =
-    window.AudioContext ??
-    (window as unknown as { webkitAudioContext?: typeof AudioContext })
-      .webkitAudioContext;
-  if (!Ctor) {
-    return null;
-  }
-  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
-    sharedAudioCtx = new Ctor();
-  }
-  if (sharedAudioCtx.state === "suspended") {
-    void sharedAudioCtx.resume().catch(() => {});
-  }
-  return sharedAudioCtx;
-}
-
 /**
  * Synthesizes a subtle Web Audio API chime scaled by `volume` (0.0..=1.0).
  * No-ops cleanly when `enabled` is `false`, `volume <= 0`, or Web Audio is unavailable.
@@ -63,40 +36,9 @@ export function playChime(
   enabled: boolean,
   volume: number,
 ): boolean {
-  if (!enabled || !Number.isFinite(volume) || volume <= 0) {
-    return false;
-  }
-
-  const ctx = getAudioContext();
-  if (!ctx) {
-    return false;
-  }
-
-  const clampedVolume = Math.min(1, Math.max(0, volume));
-  const peakGain = clampedVolume * 0.22;
-  const baseTime = ctx.currentTime + 0.01;
-  const notes = CHIME_PATTERNS[kind];
-
-  for (const note of notes) {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = note.type;
-    osc.frequency.setValueAtTime(note.freqHz, baseTime + note.startOffsetSec);
-
-    const start = baseTime + note.startOffsetSec;
-    const end = start + note.durationSec;
-
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.linearRampToValueAtTime(peakGain, start + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, end);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(start);
-    osc.stop(end + 0.02);
-  }
-
-  return true;
+  return playToneSequence(CHIME_PATTERNS[kind], enabled, volume, {
+    maxGain: 0.22,
+    attackSec: 0.015,
+    leadInSec: 0.01,
+  });
 }
