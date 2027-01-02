@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Tap Pet — Settings & Stats</title>
+    <script>
+      try {
+        var cached = JSON.parse(localStorage.getItem("tap-pet:ui-theme") || "null");
+        if (cached && cached.theme) {
+          document.documentElement.dataset.theme = cached.theme;
+          if (cached.variant) document.documentElement.dataset.themeVariant = cached.variant;
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

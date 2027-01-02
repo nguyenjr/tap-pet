@@ -5,6 +5,8 @@ export type TaskbarAnchor = "system_tray" | "center" | "left";
 
 export type OverlayWidth = "full" | "half" | "quarter";
 
+export type UiTheme = "default" | "materia";
+
 export type TaskbarSettings = { 
 /**
  * Stable Win32 display device name or EDID-derived ID (`None` = primary display).
@@ -31,7 +33,7 @@ sprite_scale: number,
  */
 respect_auto_hide: boolean, };
 
-export type GeneralSettings = { launch_on_startup: boolean, hide_during_fullscreen: boolean, sound_enabled: boolean, volume: number, };
+export type GeneralSettings = { launch_on_startup: boolean, hide_during_fullscreen: boolean, sound_enabled: boolean, volume: number, ui_theme: UiTheme, ui_theme_variant: string | null, };
 
 export type PetSettings = { active_pet_slug: string, watch_directories: Array<string>, };
 
@@ -43,7 +45,11 @@ export type RpgSettings = { rpg_active: boolean, start_in_rpg_mode: boolean, aut
 
 export type AppSettings = { version: number, general: GeneralSettings, taskbar: TaskbarSettings, pet: PetSettings, notifications: NotificationSettings, input_tracking: InputTrackingSettings, rpg: RpgSettings, };
 
-export type GeneralSettingsPatch = { launch_on_startup: boolean | null, hide_during_fullscreen: boolean | null, sound_enabled: boolean | null, volume: number | null, };
+export type GeneralSettingsPatch = { launch_on_startup: boolean | null, hide_during_fullscreen: boolean | null, sound_enabled: boolean | null, volume: number | null, ui_theme: UiTheme | null, 
+/**
+ * `Some(Some(variant))` sets a Theme Variant; `Some(None)` clears it; `None` leaves unchanged.
+ */
+ui_theme_variant: string | null | null, };
 
 export type TaskbarSettingsPatch = { 
 /**

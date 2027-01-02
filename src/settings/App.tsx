@@ -16,6 +16,9 @@ import type {
   RpgProfile,
   RpgSnapshot,
 } from "../types/ipc.generated";
+import { applyTheme } from "../theme/applyTheme";
+import { type MenuSfxKind, playMenuSfx } from "../theme/menuAudio";
+import "../theme/themes/materia.css";
 import { GeneralTab } from "./GeneralTab";
 import { PetsTab } from "./PetsTab";
 import { RemindersTab } from "./RemindersTab";
@@ -160,12 +163,28 @@ export function App() {
     };
   }, [refreshBootstrap, refreshReminders, refreshStats]);
 
+  useEffect(() => {
+    if (!settings) return;
+    applyTheme(settings.general.ui_theme, settings.general.ui_theme_variant, {
+      syncNativeWindow: true,
+    });
+  }, [settings?.general.ui_theme, settings?.general.ui_theme_variant]);
+
+  const sfx = useCallback(
+    (kind: MenuSfxKind) => {
+      if (!settings) return;
+      playMenuSfx(kind, settings.general);
+    },
+    [settings],
+  );
+
   const patchSettings = async (patch: PartialSettingsPatch) => {
     try {
       const updated = await invoke<AppSettings>("update_settings", { patch });
       setSettings(updated);
       setError(null);
     } catch (err) {
+      sfx("error");
       setError(String(err));
     }
   };
@@ -174,8 +193,10 @@ export function App() {
     if (!settings) return;
     try {
       await invoke("set_mode", { rpgActive: !settings.rpg.rpg_active });
+      sfx("confirm");
       await refreshBootstrap();
     } catch (err) {
+      sfx("error");
       setError(String(err));
     }
   };
@@ -184,9 +205,11 @@ export function App() {
     try {
       const nextState = await invoke<PetState>("select_active_pet", { slug });
       setActivePetState(nextState);
+      sfx("confirm");
       await refreshInventory();
       setError(null);
     } catch (err) {
+      sfx("error");
       setError(String(err));
     }
   };
@@ -199,9 +222,11 @@ export function App() {
         slot,
         itemId: itemId === "" ? null : itemId,
       });
+      sfx("confirm");
       await refreshInventory();
       setError(null);
     } catch (err) {
+      sfx("error");
       setError(String(err));
     }
   };
@@ -247,6 +272,7 @@ export function App() {
             aria-selected={tab === id}
             className={`tab-btn ${tab === id ? "active" : ""}`}
             onClick={() => {
+              if (tab !== id) sfx("cursor");
               setTab(id);
               if (id === "stats") void refreshStats();
               if (id === "pets") void refreshInventory();
@@ -292,6 +318,7 @@ export function App() {
             patchSettings={patchSettings}
             refreshReminders={refreshReminders}
             onError={setError}
+            onSfx={sfx}
           />
         )}
 

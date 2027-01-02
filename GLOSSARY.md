@@ -55,3 +55,11 @@ _Avoid_: System toast, OS popup
 **Input Bucket**:
 A time-windowed aggregate of global keystroke and mouse-click counts, separated by mode, containing no key codes, characters, or cursor coordinates.
 _Avoid_: Keylog, activity log, telemetry event
+
+**Theme**:
+A built-in visual and audio presentation applied across both the Settings window and the Overlay.
+_Avoid_: Skin, style, color scheme
+
+**Theme Variant**:
+An optional color palette selectable within a Theme, such as Materia's classic window gradients.
+_Avoid_: Preset, sub-theme, swatch

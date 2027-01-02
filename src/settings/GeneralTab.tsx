@@ -5,7 +5,10 @@ import type {
   MonitorOption,
   OverlayWidth,
   TaskbarAnchor,
+  UiTheme,
 } from "../types/ipc.generated";
+import { playMenuSfx } from "../theme/menuAudio";
+import { resolveThemeSelection, THEME_REGISTRY } from "../theme/registry";
 import type { PatchSettingsFn } from "./types";
 
 interface GeneralTabProps {
@@ -59,8 +62,98 @@ export function GeneralTab({
     }, 150);
   };
 
+  const resolvedTheme = resolveThemeSelection(
+    settings.general.ui_theme,
+    settings.general.ui_theme_variant,
+  );
+
+  const handleSelectTheme = (themeId: UiTheme) => {
+    if (themeId === settings.general.ui_theme) return;
+    playMenuSfx("confirm", { ...settings.general, ui_theme: themeId });
+    void patchSettings({ general: { ui_theme: themeId } });
+  };
+
+  const handleSelectVariant = (variantId: string) => {
+    if (variantId === resolvedTheme.variant?.id) return;
+    playMenuSfx("cursor", settings.general);
+    void patchSettings({ general: { ui_theme_variant: variantId } });
+  };
+
   return (
     <>
+      <section className="card">
+        <h2>Appearance</h2>
+        <div className="theme-grid">
+          {THEME_REGISTRY.map((theme) => {
+            const isActive = theme.id === resolvedTheme.theme.id;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                className={`theme-card ${isActive ? "active" : ""}`}
+                aria-pressed={isActive}
+                onClick={() => handleSelectTheme(theme.id)}
+              >
+                <div
+                  className="row-inline"
+                  style={{ justifyContent: "space-between", width: "100%" }}
+                >
+                  <strong>{theme.name}</strong>
+                  {isActive && <span className="badge badge-ok">Active</span>}
+                </div>
+                <div
+                  className="theme-preview"
+                  style={{
+                    background: theme.preview.background,
+                    borderColor: theme.preview.border,
+                  }}
+                >
+                  <span
+                    className="theme-preview-dot"
+                    style={{ background: theme.preview.accent }}
+                  />
+                  <span
+                    className="theme-preview-bar"
+                    style={{ background: theme.preview.bar }}
+                  />
+                </div>
+                <span className="toggle-desc">{theme.description}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {resolvedTheme.theme.variants &&
+          resolvedTheme.theme.variants.length > 0 && (
+            <div className="variant-section">
+              <span className="stat-label">
+                Theme Variant ({resolvedTheme.theme.name} Palette)
+              </span>
+              <div className="variant-pills">
+                {resolvedTheme.theme.variants.map((variant) => {
+                  const isSelected = variant.id === resolvedTheme.variant?.id;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      className={`variant-pill ${isSelected ? "active" : ""}`}
+                      aria-pressed={isSelected}
+                      style={{ background: variant.previewGradient }}
+                      onClick={() => handleSelectVariant(variant.id)}
+                    >
+                      <span
+                        className="variant-dot"
+                        style={{ background: variant.accent }}
+                      />
+                      {variant.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+      </section>
+
       <section className="card">
         <h2>Taskbar Overlay Layout</h2>
         <div className="grid-2">

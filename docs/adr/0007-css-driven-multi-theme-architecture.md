@@ -1,0 +1,3 @@
+# CSS-driven multi-theme architecture over component-library swapping
+
+Themes and Theme Variants are applied via `data-theme` and `data-theme-variant` attributes on `<html>`, semantic CSS custom properties, and scoped theme stylesheets (such as `@bruceblay/materia-ui-css` scoped under `[data-theme="materia"]`) plus a lightweight canvas palette object for the Overlay renderer, rather than swapping React component trees per Theme (such as `@bruceblay/materia-ui` React components). Because Tap Pet renders both a React Settings window and a vanilla-TypeScript Overlay window, a CSS-driven contract styles both surfaces from one built-in theme registry, keeps JSX theme-agnostic for future Themes, and prevents third-party theme styles from bleeding into the Default Theme.

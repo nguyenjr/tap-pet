@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveThemeSelection } from "../theme/registry";
 import type { HitRect, PetAssetMeta } from "../types/ipc.generated";
 import { computeNotificationCardHitRect } from "./notifications";
 import { OverlayRenderer } from "./renderer";
@@ -44,6 +45,7 @@ function createStubCanvas(width = 480, height = 160): StubCanvas {
     fill: vi.fn(),
     stroke: vi.fn(),
     fillRect: vi.fn(),
+    strokeRect: vi.fn(),
     fillText: vi.fn(),
     strokeText: vi.fn(),
     measureText: vi.fn(() => ({ width: 32 })),
@@ -175,5 +177,53 @@ describe("OverlayRenderer", () => {
       "running-right",
     );
     nowSpy.mockRestore();
+  });
+
+  it("renders beveled Wave pill and HP bar borders when Materia canvasPalette is active", () => {
+    const canvas = createStubCanvas();
+    const ctx = canvas.getContext();
+    const renderer = new OverlayRenderer(
+      canvas as unknown as HTMLCanvasElement,
+      DEFAULT_PET,
+      0.35,
+      { onHitRectsChanged: vi.fn() },
+    );
+
+    const { canvasPalette } = resolveThemeSelection("materia", "mako");
+    renderer.updateVisualSettings({
+      spriteScale: 0.35,
+      rpgActive: true,
+      showHealthBars: true,
+      showDamageNumbers: true,
+      canvasPalette,
+    });
+    renderer.applyRpgSnapshot({
+      seq: 1,
+      pet_slug: "default",
+      pet_level: 1,
+      pet_xp: 0,
+      pet_xp_next: 50,
+      pet_x: 0.25,
+      pet_hp_current: 80,
+      pet_hp_max: 100,
+      pet_effective_attack: 10,
+      pet_effective_defense: 5,
+      pet_effective_crit: 0.1,
+      pet_anim_state: "attacking",
+      wave: 5,
+      is_boss_wave: true,
+      highest_wave: 5,
+      gold: 0,
+      total_kills: 0,
+      enemies: [],
+      pending_loot: null,
+      events: [],
+    });
+
+    renderer.start();
+    scheduledFrame!(100);
+
+    expect(ctx.strokeRect).toHaveBeenCalled();
+    expect(ctx.fillText).toHaveBeenCalledWith("BOSS W5", 14, 16);
   });
 });

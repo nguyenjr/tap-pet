@@ -47,13 +47,7 @@ function PetThumbnail({ pet }: { pet: DiscoveredPet }) {
       ref={canvasRef}
       width={48}
       height={52}
-      style={{
-        width: 48,
-        height: 52,
-        borderRadius: 6,
-        background: "rgba(255, 255, 255, 0.04)",
-        flexShrink: 0,
-      }}
+      className="pet-thumb"
     />
   );
 }
@@ -373,14 +367,7 @@ export function PetsTab({
           </div>
         )}
         {importMessage && (
-          <div
-            className="banner"
-            style={{
-              marginBottom: 12,
-              background: "rgba(46, 204, 113, 0.14)",
-              borderColor: "rgba(46, 204, 113, 0.35)",
-            }}
-          >
+          <div className="banner banner-success" style={{ marginBottom: 12 }}>
             {importMessage}
           </div>
         )}

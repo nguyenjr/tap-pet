@@ -6,6 +6,10 @@ import type {
   RpgSnapshot,
   RpgTickDiff,
 } from "../types/ipc.generated";
+import {
+  type OverlayCanvasPalette,
+  resolveThemeSelection,
+} from "../theme/registry";
 import { computePetHitRect, hitRectsEqual } from "./hitRects";
 import { mergeOverlayHitRects } from "./notifications";
 import {
@@ -63,6 +67,10 @@ export class OverlayRenderer {
   private rpgActive = false;
   private showHealthBars = true;
   private showDamageNumbers = true;
+  private canvasPalette: OverlayCanvasPalette = resolveThemeSelection(
+    "default",
+    null,
+  ).canvasPalette;
 
   private animationState: SpriteAnimationState = "idle";
   private reactionEndTimeMs = 0;
@@ -139,10 +147,14 @@ export class OverlayRenderer {
     rpgActive: boolean;
     showHealthBars: boolean;
     showDamageNumbers: boolean;
+    canvasPalette?: OverlayCanvasPalette;
   }): void {
     this.spriteScale = opts.spriteScale;
     this.showHealthBars = opts.showHealthBars;
     this.showDamageNumbers = opts.showDamageNumbers;
+    if (opts.canvasPalette) {
+      this.canvasPalette = opts.canvasPalette;
+    }
     if (this.rpgActive !== opts.rpgActive) {
       this.rpgActive = opts.rpgActive;
       if (!this.rpgActive) {
@@ -529,16 +541,32 @@ export class OverlayRenderer {
     logicalHeight: number,
   ): void {
     // 1. Draw compact Wave pill
+    const palette = this.canvasPalette;
     this.ctx.save();
-    this.ctx.font = "700 10px 'Segoe UI', sans-serif";
+    this.ctx.font = palette.waveFont;
     const waveLabel = frame.isBossWave ? `BOSS W${frame.wave}` : `W${frame.wave}`;
     const textW = this.ctx.measureText(waveLabel).width;
-    const pillW = textW + 12;
-    this.ctx.fillStyle = frame.isBossWave ? "rgba(185, 28, 28, 0.85)" : "rgba(15, 23, 42, 0.78)";
-    this.roundRect(6, 4, pillW, 18, 6);
-    this.ctx.fill();
-    this.ctx.fillStyle = "#f8fafc";
-    this.ctx.fillText(waveLabel, 12, 16);
+    const pillW = textW + (palette.beveled ? 16 : 12);
+    if (palette.beveled) {
+      this.ctx.fillStyle = frame.isBossWave ? palette.bossWaveBg : palette.waveBg;
+      this.ctx.fillRect(6, 4, pillW, 19);
+      this.ctx.strokeStyle = "#101016";
+      this.ctx.lineWidth = 2.5;
+      this.ctx.strokeRect(5.5, 3.5, pillW + 1, 20);
+      this.ctx.strokeStyle = palette.waveBorder;
+      this.ctx.lineWidth = 1.25;
+      this.ctx.strokeRect(6.5, 4.5, pillW - 1, 18);
+      this.ctx.fillStyle = "#000000";
+      this.ctx.fillText(waveLabel, 15, 17);
+      this.ctx.fillStyle = frame.isBossWave ? palette.bossWaveText : palette.waveText;
+      this.ctx.fillText(waveLabel, 14, 16);
+    } else {
+      this.ctx.fillStyle = frame.isBossWave ? palette.bossWaveBg : palette.waveBg;
+      this.roundRect(6, 4, pillW, 18, 6);
+      this.ctx.fill();
+      this.ctx.fillStyle = palette.waveText;
+      this.ctx.fillText(waveLabel, 12, 16);
+    }
     this.ctx.restore();
 
     // 2. Draw Enemies
@@ -561,7 +589,7 @@ export class OverlayRenderer {
         5,
         frame.petHpCurrent,
         frame.petHpMax,
-        "#22c55e",
+        palette.petHpFill,
       );
     }
 
@@ -578,14 +606,14 @@ export class OverlayRenderer {
         const alpha = Math.max(0, 1 - ft.progress);
         this.ctx.save();
         this.ctx.globalAlpha = alpha;
-        this.ctx.font = ft.isCrit || ft.isSkill ? "800 13px 'Segoe UI', sans-serif" : "700 11px 'Segoe UI', sans-serif";
+        this.ctx.font = ft.isCrit || ft.isSkill ? palette.critFont : palette.damageFont;
         this.ctx.textAlign = "center";
         this.ctx.fillStyle = ft.targetIsPet
           ? "#f87171"
           : ft.isCrit
             ? "#fbbf24"
             : ft.isSkill
-              ? "#38bdf8"
+              ? palette.skillColor
               : "#ffffff";
         this.ctx.strokeStyle = "rgba(15, 23, 42, 0.9)";
         this.ctx.lineWidth = 2.5;
@@ -647,7 +675,7 @@ export class OverlayRenderer {
         5,
         enemy.hpCurrent,
         enemy.hpMax,
-        enemy.isBoss ? "#f59e0b" : "#ef4444",
+        enemy.isBoss ? "#f59e0b" : this.canvasPalette.enemyHpFill,
       );
     }
   }
@@ -713,13 +741,24 @@ export class OverlayRenderer {
   ): void {
     const ratio = max > 0 ? Math.min(1, Math.max(0, current / max)) : 0;
     this.ctx.save();
-    this.ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-    this.roundRect(x, y, width, height, 2);
-    this.ctx.fill();
-    if (ratio > 0) {
-      this.ctx.fillStyle = fillColor;
-      this.roundRect(x + 1, y + 1, Math.max(2, (width - 2) * ratio), height - 2, 1.5);
+    this.ctx.fillStyle = this.canvasPalette.hpTrackBg;
+    if (this.canvasPalette.hpBorder) {
+      this.ctx.fillRect(x, y, width, height);
+      this.ctx.strokeStyle = this.canvasPalette.hpBorder;
+      this.ctx.lineWidth = 1;
+      this.ctx.strokeRect(x - 0.5, y - 0.5, width + 1, height + 1);
+      if (ratio > 0) {
+        this.ctx.fillStyle = fillColor;
+        this.ctx.fillRect(x + 1, y + 1, Math.max(2, (width - 2) * ratio), height - 2);
+      }
+    } else {
+      this.roundRect(x, y, width, height, 2);
       this.ctx.fill();
+      if (ratio > 0) {
+        this.ctx.fillStyle = fillColor;
+        this.roundRect(x + 1, y + 1, Math.max(2, (width - 2) * ratio), height - 2, 1.5);
+        this.ctx.fill();
+      }
     }
     this.ctx.restore();
   }

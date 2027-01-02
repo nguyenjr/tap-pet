@@ -26,6 +26,14 @@ pub enum OverlayWidth {
     Quarter,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTheme {
+    #[default]
+    Default,
+    Materia,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(default)]
 pub struct TaskbarSettings {
@@ -63,6 +71,8 @@ pub struct GeneralSettings {
     pub hide_during_fullscreen: bool,
     pub sound_enabled: bool,
     pub volume: f32,
+    pub ui_theme: UiTheme,
+    pub ui_theme_variant: Option<String>,
 }
 
 impl Default for GeneralSettings {
@@ -72,6 +82,8 @@ impl Default for GeneralSettings {
             hide_during_fullscreen: true,
             sound_enabled: true,
             volume: 0.5,
+            ui_theme: UiTheme::Default,
+            ui_theme_variant: None,
         }
     }
 }
@@ -205,6 +217,9 @@ pub struct GeneralSettingsPatch {
     pub hide_during_fullscreen: Option<bool>,
     pub sound_enabled: Option<bool>,
     pub volume: Option<f32>,
+    pub ui_theme: Option<UiTheme>,
+    /// `Some(Some(variant))` sets a Theme Variant; `Some(None)` clears it; `None` leaves unchanged.
+    pub ui_theme_variant: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, TS)]
@@ -288,6 +303,19 @@ impl AppSettings {
             }
             if let Some(v) = g.volume {
                 self.general.volume = v;
+            }
+            if let Some(v) = g.ui_theme {
+                self.general.ui_theme = v;
+            }
+            if let Some(v) = g.ui_theme_variant {
+                self.general.ui_theme_variant = v.and_then(|s| {
+                    let trimmed = s.trim().to_string();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    }
+                });
             }
         }
         if let Some(t) = patch.taskbar {
@@ -561,6 +589,8 @@ mod tests {
         assert!(!outcome.recovered_from_corrupt);
         assert!(!outcome.settings.general.sound_enabled);
         assert!(outcome.settings.general.hide_during_fullscreen);
+        assert_eq!(outcome.settings.general.ui_theme, UiTheme::Default);
+        assert_eq!(outcome.settings.general.ui_theme_variant, None);
         assert_eq!(outcome.settings.taskbar.width, OverlayWidth::Full);
         assert_eq!(outcome.settings.taskbar.anchor, TaskbarAnchor::SystemTray);
         assert_eq!(outcome.settings.pet.active_pet_slug, "default");
@@ -598,6 +628,8 @@ mod tests {
             general: Some(GeneralSettingsPatch {
                 volume: Some(2.5),
                 launch_on_startup: Some(true),
+                ui_theme: Some(UiTheme::Materia),
+                ui_theme_variant: Some(Some("mako".to_string())),
                 ..Default::default()
             }),
             taskbar: Some(TaskbarSettingsPatch {
@@ -614,6 +646,19 @@ mod tests {
 
         assert_eq!(settings.general.volume, 1.0);
         assert!(settings.general.launch_on_startup);
+        assert_eq!(settings.general.ui_theme, UiTheme::Materia);
+        assert_eq!(settings.general.ui_theme_variant.as_deref(), Some("mako"));
+
+        // Switching back to Default preserves ui_theme_variant unless explicitly cleared
+        settings.apply_patch(SettingsPatch {
+            general: Some(GeneralSettingsPatch {
+                ui_theme: Some(UiTheme::Default),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(settings.general.ui_theme, UiTheme::Default);
+        assert_eq!(settings.general.ui_theme_variant.as_deref(), Some("mako"));
         assert_eq!(settings.taskbar.sprite_scale, 0.1);
         assert_eq!(
             settings.taskbar.monitor_id.as_deref(),
